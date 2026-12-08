@@ -29,6 +29,7 @@
 #include "winreg.h"
 #include "user_private.h"
 #include "controls.h"
+#include "mui.h"
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(graphics);
@@ -591,6 +592,72 @@ static BOOL UITOOLS95_DrawRectEdge(HDC hdc, LPRECT rc,
 }
 
 
+
+/* ModernUI: flat 1px edges instead of 3D bevels */
+static BOOL mui_draw_edge(HDC hdc, LPRECT rc, UINT edge, UINT flags)
+{
+    COLORREF face = GetSysColor(COLOR_BTNFACE), text = GetSysColor(COLOR_BTNTEXT), c;
+    BOOL sunken = (edge & (BDR_SUNKENOUTER | BDR_SUNKENINNER)) != 0, dark = mui_dark(face);
+    HBRUSH br;
+    RECT r;
+
+    c = mui_blend(face, text, sunken ? (dark ? 38 : 30) : (dark ? 28 : 18));
+    if (flags & BF_MIDDLE) FillRect(hdc, rc, GetSysColorBrush(COLOR_BTNFACE));
+    br = CreateSolidBrush(c);
+    if (flags & BF_LEFT)   { r = *rc; r.right = r.left + 1;   FillRect(hdc, &r, br); }
+    if (flags & BF_TOP)    { r = *rc; r.bottom = r.top + 1;   FillRect(hdc, &r, br); }
+    if (flags & BF_RIGHT)  { r = *rc; r.left = r.right - 1;   FillRect(hdc, &r, br); }
+    if (flags & BF_BOTTOM) { r = *rc; r.top = r.bottom - 1;   FillRect(hdc, &r, br); }
+    DeleteObject(br);
+    if (flags & BF_ADJUST)
+    {
+        if (flags & BF_LEFT)   rc->left++;
+        if (flags & BF_TOP)    rc->top++;
+        if (flags & BF_RIGHT)  rc->right--;
+        if (flags & BF_BOTTOM) rc->bottom--;
+    }
+    return TRUE;
+}
+
+/* ModernUI: flat chevron arrows for scroll bars and combo box drop-down buttons */
+static BOOL mui_scroll_arrow(HDC dc, LPRECT r, UINT uFlags)
+{
+    UINT type = uFlags & 0xff;
+    BOOL combo = type == DFCS_SCROLLCOMBOBOX, pushed = (uFlags & DFCS_PUSHED) != 0, off = (uFlags & DFCS_INACTIVE) != 0;
+    COLORREF bg, text = GetSysColor(COLOR_WINDOWTEXT), fg;
+    int w = r->right - r->left, h = r->bottom - r->top, cx = (r->left + r->right) / 2, cy = (r->top + r->bottom) / 2;
+    int s = max(3, min(w, h) / 5), a = (s + 1) / 2;
+    HBRUSH br;
+    HPEN pen, old;
+    POINT p[3];
+
+    if (type != DFCS_SCROLLUP && type != DFCS_SCROLLDOWN && type != DFCS_SCROLLLEFT &&
+        type != DFCS_SCROLLRIGHT && !combo)
+        return FALSE;
+
+    bg = combo ? GetSysColor(COLOR_WINDOW) : mui_track_color();
+    if (pushed) bg = mui_blend(bg, text, 18);
+    br = CreateSolidBrush(bg);
+    FillRect(dc, r, br);
+    DeleteObject(br);
+
+    fg = off ? mui_blend(bg, text, 35) : (pushed ? text : mui_blend(bg, text, 62));
+    if (combo) type = DFCS_SCROLLDOWN;
+    switch (type)
+    {
+    case DFCS_SCROLLUP:    p[0].x = cx - s; p[0].y = cy + a; p[1].x = cx;     p[1].y = cy - a; p[2].x = cx + s; p[2].y = cy + a; break;
+    case DFCS_SCROLLDOWN:  p[0].x = cx - s; p[0].y = cy - a; p[1].x = cx;     p[1].y = cy + a; p[2].x = cx + s; p[2].y = cy - a; break;
+    case DFCS_SCROLLLEFT:  p[0].x = cx + a; p[0].y = cy - s; p[1].x = cx - a; p[1].y = cy;     p[2].x = cx + a; p[2].y = cy + s; break;
+    default:               p[0].x = cx - a; p[0].y = cy - s; p[1].x = cx + a; p[1].y = cy;     p[2].x = cx - a; p[2].y = cy + s; break;
+    }
+    pen = CreatePen(PS_SOLID, min(w, h) >= 24 ? 2 : 1, fg);
+    old = SelectObject(dc, pen);
+    Polyline(dc, p, 3);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+    return TRUE;
+}
+
 /**********************************************************************
  *          DrawEdge   (USER32.@)
  */
@@ -600,6 +667,8 @@ BOOL WINAPI DrawEdge( HDC hdc, LPRECT rc, UINT edge, UINT flags )
 
     if(flags & BF_DIAGONAL)
       return UITOOLS95_DrawDiagEdge(hdc, rc, edge, flags);
+    else if (mui_flag(MUI_EDGES) && !(flags & (BF_MONO | BF_FLAT)) && (edge & (BDR_INNER | BDR_OUTER)))
+      return mui_draw_edge(hdc, rc, edge, flags);
     else
       return UITOOLS95_DrawRectEdge(hdc, rc, edge, flags, 1);
 }
@@ -1381,6 +1450,7 @@ BOOL WINAPI DrawFrameControl( HDC hdc, LPRECT rc, UINT uType,
       FIXME("DFC_POPUPMENU: not implemented\n");
       break;*/
     case DFC_SCROLL:
+      if (mui_flag(MUI_SCROLL) && mui_scroll_arrow(hdc, rc, uState)) return TRUE;
       return UITOOLS95_DrawFrameScroll(hdc, rc, uState);
     default:
       WARN("(%p,%p,%d,%x), bad type!\n", hdc,rc,uType,uState );
