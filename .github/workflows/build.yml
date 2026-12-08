@@ -107,6 +107,7 @@ jobs:
           mkdir -p out
           for f in $(find build/dlls/comdlg32 build/dlls/user32 build/dlls/win32u -type f \( -name 'comdlg32.dll' -o -name 'user32.dll' -o -name 'win32u.so' \) 2>/dev/null); do
             d=$(basename "$(dirname "$f")")
+            case "$f" in *win32u.so) d="x86_64-unix" ;; esac
             mkdir -p "out/$d"
             cp -v "$f" "out/$d/" | tee -a "$LOGDIR/build.log"
           done
@@ -160,10 +161,13 @@ jobs:
           {
             sudo apt-get update
             sudo apt-get install -y gcc-mingw-w64
-            x86_64-w64-mingw32-gcc -O2 -municode -mwindows -static -o pkg/ModernUI_x64.exe installer/ModernUI.c
-            i686-w64-mingw32-gcc   -O2 -municode -mwindows -static -o pkg/ModernUI_x86.exe installer/ModernUI.c
+            SRC=$(find . -name ModernUI.c -not -path "./parts/*" | head -1)
+            echo "ModernUI.c found at: ${SRC:-NOT FOUND}"
+            if [ -z "$SRC" ]; then echo "!! ERROR: ModernUI.c is missing in your repo. Upload installer/ModernUI.c"; ls -R . | head -50; fi
+            [ -n "$SRC" ] && x86_64-w64-mingw32-gcc -O2 -municode -mwindows -static -o pkg/ModernUI_x64.exe "$SRC"
+            [ -n "$SRC" ] && i686-w64-mingw32-gcc   -O2 -municode -mwindows -static -o pkg/ModernUI_x86.exe "$SRC"
             cp -rv parts/* pkg/ || true
-            cp README.md pkg/README.md
+            cp README.md pkg/README.md || true
             find pkg -type f | sort
           } 2>&1 | tee logs/package.log
           for need in pkg/ModernUI_x64.exe pkg/x86_64-windows/comdlg32.dll pkg/i386-windows/comdlg32.dll pkg/x86_64-windows/user32.dll pkg/i386-windows/user32.dll pkg/x86_64-unix/win32u.so; do
