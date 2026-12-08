@@ -147,8 +147,98 @@ static const signed char ltrb_inner_mono[] = {
     -1, COLOR_WINDOW, COLOR_WINDOW, COLOR_WINDOW,
 };
 
+
+/* ------------------------------------------------------------------
+ * ModernUI configuration (HKCU\Software\Wine\ModernUI, DWORD values, default on):
+ * Enabled, CaptionButtons, SolidCaption, FlatEdges, ModernMenus
+ * ------------------------------------------------------------------ */
+static struct
+{
+    BOOL loaded, enabled, caption_buttons, solid_caption, flat_edges, menus;
+} modern_cfg;
+
+static BOOL modern_get_bool( HKEY key, const char *name, BOOL def )
+{
+    char buf[64];
+    KEY_VALUE_PARTIAL_INFORMATION *info = (void *)buf;
+
+    if (key && query_reg_ascii_value( key, name, info, sizeof(buf) ) &&
+        info->Type == REG_DWORD && info->DataLength == sizeof(DWORD))
+        return *(DWORD *)info->Data != 0;
+    return def;
+}
+
+static void load_modern_cfg(void)
+{
+    HKEY key = reg_open_hkcu_key( "Software\\Wine\\ModernUI" );
+
+    modern_cfg.enabled         = modern_get_bool( key, "Enabled", TRUE );
+    modern_cfg.caption_buttons = modern_get_bool( key, "CaptionButtons", TRUE );
+    modern_cfg.solid_caption   = modern_get_bool( key, "SolidCaption", TRUE );
+    modern_cfg.flat_edges      = modern_get_bool( key, "FlatEdges", TRUE );
+    modern_cfg.menus           = modern_get_bool( key, "ModernMenus", TRUE );
+    if (key) NtClose( key );
+    modern_cfg.loaded = TRUE;
+}
+
+static inline BOOL modern_on( BOOL *flag )
+{
+    if (!modern_cfg.loaded) load_modern_cfg();
+    return modern_cfg.enabled && *flag;
+}
+
+static COLORREF modern_blend( COLORREF a, COLORREF b, int pct_b )
+{
+    int r = (GetRValue( a ) * (100 - pct_b) + GetRValue( b ) * pct_b) / 100;
+    int g = (GetGValue( a ) * (100 - pct_b) + GetGValue( b ) * pct_b) / 100;
+    int bl = (GetBValue( a ) * (100 - pct_b) + GetBValue( b ) * pct_b) / 100;
+    return RGB( r, g, bl );
+}
+
+/* used by menu.c */
+BOOL mui_menus_enabled(void)
+{
+    return modern_on( &modern_cfg.menus );
+}
+
+COLORREF mui_menu_hover( COLORREF menu_bg, COLORREF menu_text )
+{
+    return modern_blend( menu_bg, menu_text, 10 );
+}
+
+/* flat 1px edges instead of 3D bevels; returns TRUE when handled */
+static BOOL modern_draw_edge( HDC hdc, RECT *rc, UINT type, UINT flags, UINT width )
+{
+    COLORREF face = get_sys_color( COLOR_BTNFACE ), text = get_sys_color( COLOR_BTNTEXT ), c;
+    BOOL sunken = (type & (BDR_SUNKENOUTER | BDR_SUNKENINNER)) != 0;
+    BOOL dark = (30 * GetRValue( face ) + 59 * GetGValue( face ) + 11 * GetBValue( face )) / 100 < 128;
+    HBRUSH brush;
+    RECT r;
+
+    c = modern_blend( face, text, sunken ? (dark ? 38 : 30) : (dark ? 28 : 18) );
+    if (flags & BF_MIDDLE) fill_rect( hdc, rc, get_sys_color_brush( COLOR_BTNFACE ));
+    brush = NtGdiCreateSolidBrush( c, NULL );
+    if (flags & BF_LEFT)   { r = *rc; r.right = r.left + width;   fill_rect( hdc, &r, brush ); }
+    if (flags & BF_TOP)    { r = *rc; r.bottom = r.top + width;   fill_rect( hdc, &r, brush ); }
+    if (flags & BF_RIGHT)  { r = *rc; r.left = r.right - width;   fill_rect( hdc, &r, brush ); }
+    if (flags & BF_BOTTOM) { r = *rc; r.top = r.bottom - width;   fill_rect( hdc, &r, brush ); }
+    NtGdiDeleteObjectApp( brush );
+    if (flags & BF_ADJUST)
+    {
+        if (flags & BF_LEFT)   rc->left += width;
+        if (flags & BF_TOP)    rc->top += width;
+        if (flags & BF_RIGHT)  rc->right -= width;
+        if (flags & BF_BOTTOM) rc->bottom -= width;
+    }
+    return TRUE;
+}
+
 BOOL draw_rect_edge( HDC hdc, RECT *rc, UINT type, UINT flags, UINT width )
 {
+    if (modern_on( &modern_cfg.flat_edges ) && !(flags & (BF_DIAGONAL | BF_MONO | BF_FLAT)) &&
+        (type & (BDR_INNER | BDR_OUTER)) && width)
+        return modern_draw_edge( hdc, rc, type, flags, width );
+
     int lbi_offset = 0, lti_offset = 0, rti_offset = 0, rbi_offset = 0;
     signed char lt_inner, lt_outer, rb_inner, rb_outer;
     HBRUSH lti_brush, lto_brush, rbi_brush, rbo_brush;
@@ -1148,52 +1238,6 @@ static HICON get_nc_icon_for_window( HWND hwnd )
 
 /* Draws the bar part (ie the big rectangle) of the caption */
 
-/* ------------------------------------------------------------------
- * ModernUI: Windows 11 style caption bar / caption buttons.
- * Settings are read once per process from HKCU\Software\Wine\ModernUI
- * (DWORD values: Enabled, CaptionButtons, SolidCaption). Defaults: all on.
- * ------------------------------------------------------------------ */
-static struct
-{
-    BOOL loaded, enabled, caption_buttons, solid_caption;
-} modern_cfg;
-
-static BOOL modern_get_bool( HKEY key, const char *name, BOOL def )
-{
-    char buf[64];
-    KEY_VALUE_PARTIAL_INFORMATION *info = (void *)buf;
-
-    if (key && query_reg_ascii_value( key, name, info, sizeof(buf) ) &&
-        info->Type == REG_DWORD && info->DataLength == sizeof(DWORD))
-        return *(DWORD *)info->Data != 0;
-    return def;
-}
-
-static void load_modern_cfg(void)
-{
-    HKEY key = reg_open_hkcu_key( "Software\\Wine\\ModernUI" );
-
-    modern_cfg.enabled         = modern_get_bool( key, "Enabled", TRUE );
-    modern_cfg.caption_buttons = modern_get_bool( key, "CaptionButtons", TRUE );
-    modern_cfg.solid_caption   = modern_get_bool( key, "SolidCaption", TRUE );
-    if (key) NtClose( key );
-    modern_cfg.loaded = TRUE;
-}
-
-static inline BOOL modern_on( BOOL *flag )
-{
-    if (!modern_cfg.loaded) load_modern_cfg();
-    return modern_cfg.enabled && *flag;
-}
-
-static COLORREF modern_blend( COLORREF a, COLORREF b, int pct_b )
-{
-    int r = (GetRValue( a ) * (100 - pct_b) + GetRValue( b ) * pct_b) / 100;
-    int g = (GetGValue( a ) * (100 - pct_b) + GetGValue( b ) * pct_b) / 100;
-    int bl = (GetBValue( a ) * (100 - pct_b) + GetBValue( b ) * pct_b) / 100;
-    return RGB( r, g, bl );
-}
-
 static BOOL draw_modern_caption_button( HDC dc, const RECT *r, UINT flags )
 {
     int type = flags & 0xf;
@@ -1209,7 +1253,6 @@ static BOOL draw_modern_caption_button( HDC dc, const RECT *r, UINT flags )
         type != DFCS_CAPTIONMAX && type != DFCS_CAPTIONRESTORE)
         return FALSE;
 
-    /* dark caption -> light glyphs, light caption -> dark glyphs */
     fg = (30 * GetRValue( bg ) + 59 * GetGValue( bg ) + 11 * GetBValue( bg )) / 100 < 128 ?
          RGB( 255, 255, 255 ) : RGB( 26, 26, 26 );
     if (grayed) fg = modern_blend( bg, fg, 40 );
