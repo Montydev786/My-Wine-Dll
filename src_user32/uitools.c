@@ -1004,22 +1004,36 @@ static void modern_shape(HDC dc, const RECT *r, COLORREF border, COLORREF fill, 
 
 static BOOL UITOOLS_ModernPush(HDC dc, LPRECT r, UINT uFlags)
 {
-    COLORREF face = GetSysColor(COLOR_BTNFACE), text = GetSysColor(COLOR_BTNTEXT);
+    COLORREF face = GetSysColor(COLOR_BTNFACE), text = GetSysColor(COLOR_BTNTEXT), accent = GetSysColor(COLOR_HIGHLIGHT);
     COLORREF fill, border;
-    BOOL dark = modern_is_dark(face);
+    BOOL dark = modern_is_dark(face), hot = (uFlags & DFCS_HOT) != 0;
+    int radius = mui_int(MUI_RADIUS);
     RECT rc = *r;
 
-    if (uFlags & (DFCS_PUSHED))
+    if (uFlags & DFCS_PUSHED)
         fill = modern_blend(face, text, dark ? 14 : 5);
     else if (uFlags & DFCS_CHECKED)
-        fill = modern_blend(face, GetSysColor(COLOR_HIGHLIGHT), 30);
+        fill = modern_blend(face, accent, 30);
     else
+    {
         fill = dark ? modern_blend(face, RGB(255,255,255), 8) : modern_blend(face, RGB(255,255,255), 70);
+        if (hot) fill = dark ? modern_blend(face, RGB(255,255,255), 16) : modern_blend(face, text, 5);
+    }
     border = modern_blend(face, text, dark ? 30 : 18);
+    if (hot && !(uFlags & DFCS_PUSHED)) border = modern_blend(border, accent, 70);
 
     if (!(uFlags & DFCS_TRANSPARENT))
         FillRect(dc, &rc, GetSysColorBrush(COLOR_BTNFACE));  /* square corners show the dialog colour */
-    modern_shape(dc, &rc, border, fill, !(uFlags & DFCS_TRANSPARENT), 7, FALSE);
+    modern_shape(dc, &rc, border, fill, !(uFlags & DFCS_TRANSPARENT), radius, FALSE);
+
+    if (mui_int(MUI_BTNGRAD) && !(uFlags & (DFCS_PUSHED | DFCS_TRANSPARENT)))
+    {
+        /* gloss on the upper half (Windows 7 look) */
+        RECT gl = { rc.left + 2, rc.top + 2, rc.right - 2, (rc.top + rc.bottom) / 2 };
+        HBRUSH gb = CreateSolidBrush(modern_blend(fill, RGB(255,255,255), dark ? 10 : 55));
+        FillRect(dc, &gl, gb);
+        DeleteObject(gb);
+    }
 
     if (uFlags & DFCS_ADJUSTRECT) InflateRect(r, -2, -2);
     return TRUE;
@@ -1038,6 +1052,7 @@ static BOOL UITOOLS_ModernCheck(HDC dc, LPRECT r, UINT uFlags)
 
     InflateRect(&box, -pad, -pad);
     if (checked) { border = accent; fill = accent; }
+    if (uFlags & DFCS_HOT) { if (checked) { fill = modern_blend(accent, RGB(255,255,255), 15); border = fill; } else border = accent; }
     if (uFlags & DFCS_PUSHED) fill = checked ? modern_blend(accent, window, 20) : modern_blend(window, text, 8);
     if (inactive) { border = modern_blend(face, text, 30); fill = checked ? border : face; }
 
@@ -1072,6 +1087,7 @@ static BOOL UITOOLS_ModernRadio(HDC dc, LPRECT r, UINT uFlags)
 
     InflateRect(&box, -pad, -pad);
     if (checked) { border = accent; fill = accent; }
+    if (uFlags & DFCS_HOT) { if (checked) { fill = modern_blend(accent, RGB(255,255,255), 15); border = fill; } else border = accent; }
     if (uFlags & DFCS_PUSHED) fill = checked ? modern_blend(accent, window, 20) : modern_blend(window, text, 8);
     if (inactive) { border = modern_blend(face, text, 30); fill = checked ? border : face; }
 
