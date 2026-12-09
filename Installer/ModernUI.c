@@ -13,20 +13,25 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <wchar.h>
+#include <wctype.h>
 
 #define KEY_MODERN L"Software\\Wine\\ModernUI"
 #define MAX_TARGETS 160
 #define CLS L"MUICtl"
 #define AUTO_COL 0xFFFFFFFFu
+#define MUI_CHANGED 0x4000   /* custom-control notification (must not equal EN_CHANGE = 0x300) */
 
-enum { T_LABEL, T_SWITCH, T_CHOICE, T_SWATCH, T_SLIDER, T_BUTTON, T_NAV, T_PREVIEW };
-enum { PG_LOOK, PG_OS, PG_ELEM, PG_SIZE, PG_FILES, PG_LOG, PG_COUNT };
+enum { T_LABEL, T_SWITCH, T_CHOICE, T_SWATCH, T_SLIDER, T_BUTTON, T_NAV, T_PREVIEW, T_COLOR, T_PALETTE };
+enum { PG_LOOK, PG_COLOR, PG_OS, PG_ELEM, PG_SIZE, PG_STYLE, PG_FILES, PG_LOG, PG_COUNT };
 enum {
     ID_NAV = 100, ID_THEME, ID_SWATCH, ID_HEX, ID_AUTOTEXT, ID_DARKFROM, ID_LIGHTFROM, ID_SEGOE,
     ID_CAPBTN, ID_MODBTN, ID_EDGES, ID_SCROLL, ID_MENUS, ID_CTRLS, ID_TEST,
     ID_CAPH, ID_CAPW, ID_BORDER, ID_SCRW,
     ID_OSTHEME, ID_GRAD, ID_CAPSTYLE, ID_RADIUS, ID_SAVETHEME, ID_LOADTHEME,
     ID_H_TA, ID_H_TI, ID_H_XA, ID_H_XI, ID_H_GA, ID_H_GI, ID_H_FACE, ID_H_WIN,
+    ID_PALETTE, ID_Q_ACC, ID_Q_TITLE, ID_Q_WIN, ID_Q_BTN,
+    ID_ST_LIST, ID_ST_COLOR, ID_ST_ACTIVATE, ID_ST_DISABLE, ID_ST_FILL, ID_ST_BUILD, ID_ST_INI,
+    ID_G0, ID_G1, ID_G2, ID_G3, ID_G4, ID_G5, ID_G6, ID_G7, ID_G8, ID_G9, ID_G10, ID_G11,
     ID_C_COMDLG, ID_C_COMCTL, ID_C_USER32, ID_C_WIN32U, ID_EXTRA, ID_INSTALL, ID_RESTORE, ID_VERIFY,
     ID_APPLY, ID_RESET, ID_PREVIEW, ID_LOG
 };
@@ -39,7 +44,7 @@ static HINSTANCE g_inst;
 static HWND g_hwnd, g_log, g_hex, g_extra, g_status;
 static HWND g_page[PG_COUNT][32];
 static int g_pagen[PG_COUNT], g_curpage = PG_LOOK;
-static HWND g_apply, g_reset, g_preview, g_autoLbl[2], g_hexe[8];
+static HWND g_apply, g_reset, g_preview, g_autoLbl[2], g_hexe[8], g_stList, g_stColor, g_gedit[12];
 static HFONT f_norm, f_bold, f_head, f_small;
 static HBRUSH g_bgBrush, g_fieldBrush;
 static WCHAR g_dir[MAX_PATH], g_logfile[MAX_PATH];
@@ -50,7 +55,7 @@ static const WCHAR *accent_names[] = { L"Blue", L"Purple", L"Green", L"Teal", L"
 static const COLORREF accent_rgb[] = {
     RGB(0,120,212), RGB(135,100,184), RGB(16,137,62), RGB(0,153,188),
     RGB(247,99,12), RGB(209,52,56), RGB(227,0,140), RGB(105,121,126) };
-static const WCHAR *os_names[] = { L"Windows 11", L"Windows 7", L"Ubuntu", L"FlowOS", L"Linux Mint" };
+static const WCHAR *os_names[] = { L"Windows 11", L"Windows 7", L"Ubuntu", L"FlowOS", L"Linux Mint", L"Custom" };
 
 typedef struct {
     int os;
@@ -62,6 +67,7 @@ typedef struct {
     COLORREF title_a, title_i, ttxt_a, ttxt_i, grad_a, grad_i, face, win, wtxt, menu, mtxt, hi, hitxt;
     int grad_on, cap_style, radius;
     COLORREF close_col, hover_col, fill_col;   /* hover_col / fill_col may be AUTO_COL */
+    COLORREF btn_fill, btn_hover, btn_press, thumb; /* AUTO_COL = automatic */
 } Cfg;
 static Cfg g;
 
@@ -119,6 +125,40 @@ static COLORREF cur_accent(void)
 }
 
 
+/* ------------------------------------------------------- colour palettes (4 colours each) */
+typedef struct { const WCHAR *name; COLORREF acc, title, win, btn; } Palette;
+static const Palette palettes[] = {
+    { L"Ocean",    RGB(0,120,212),   RGB(232,240,250), RGB(255,255,255), RGB(225,236,248) },
+    { L"Forest",   RGB(16,137,62),   RGB(230,242,233), RGB(255,255,255), RGB(222,238,226) },
+    { L"Sunset",   RGB(247,99,12),   RGB(253,240,230), RGB(255,255,255), RGB(250,232,218) },
+    { L"Graphite", RGB(140,150,160), RGB(45,48,52),    RGB(32,34,37),    RGB(58,62,67)    },
+    { L"Rose",     RGB(227,0,140),   RGB(250,232,243), RGB(255,255,255), RGB(246,222,238) },
+    { L"Midnight", RGB(96,165,250),  RGB(24,32,48),    RGB(17,24,39),    RGB(31,41,55)    }
+};
+#define NPAL (int)(sizeof(palettes) / sizeof(palettes[0]))
+
+static COLORREF cur_btn(void) { return g.btn_fill != AUTO_COL ? g.btn_fill : g.face; }
+
+/* four colours -> whole theme (everything is derived, text colours are auto-adjusted) */
+static void apply_four(COLORREF acc, COLORREF title, COLORREF win, COLORREF btn)
+{
+    g.use_custom = 1; g.custom = acc; g.hi = acc; g.hitxt = text_on(acc);
+    g.title_a = title; g.title_i = blend(title, win, 45);
+    g.grad_a = g.grad_on ? blend(title, acc, 22) : title; g.grad_i = g.title_i;
+    g.win = win; g.face = blend(win, btn, 70); g.menu = blend(win, title, 35);
+    g.btn_fill = btn;
+    g.ttxt_a = text_on(title); g.ttxt_i = blend(g.title_i, g.ttxt_a, 55);
+    g.wtxt = text_on(win); g.mtxt = text_on(g.menu);
+    g.os = 5;
+    sync_derived();
+}
+
+/* keep the Appearance-page controls in step with the colours */
+static void sync_derived(void)
+{
+    g.theme = lum(g.win) < 128 ? 1 : 0;
+}
+
 /* ------------------------------------------------------- theme presets */
 static void fill_win11(void)
 {
@@ -139,14 +179,19 @@ static void fill_win11(void)
     g.cap_style = 0; g.radius = 7;
     g.close_col = RGB(196,43,28); g.hover_col = AUTO_COL; g.fill_col = AUTO_COL;
     g.cap_h = 32; g.cap_w = 46; g.border = 1; g.scr_w = 17;
+    g.btn_fill = g.btn_hover = g.btn_press = g.thumb = AUTO_COL;
+    g.cap_btn = g.mod_btn = g.edges = g.scroll = g.menus = g.ctrls = 1;
     g.os = 0;
 }
 
 static void fill_preset(int os)
 {
     if (os == 0) { fill_win11(); return; }
+    if (os == 5) { g.os = 5; return; }   /* Custom: keep everything as it is */
     g.os = os;
     g.hover_col = AUTO_COL; g.fill_col = AUTO_COL;
+    g.btn_fill = g.btn_hover = g.btn_press = g.thumb = AUTO_COL;
+    g.cap_btn = g.mod_btn = g.edges = g.scroll = g.menus = g.ctrls = 1;
     switch (os)
     {
     case 1: /* Windows 7 / Aero-like: blue gradient, rectangular glass buttons, red close */
@@ -187,6 +232,8 @@ static void fill_preset(int os)
         g.cap_h = 32; g.cap_w = 30; g.border = 1; g.scr_w = 16;
         break;
     }
+    g.use_custom = 1; g.custom = g.hi;
+    sync_derived();
 }
 
 static void update_palette(void)
@@ -396,8 +443,8 @@ static void ctl_notify(HWND h, int code)
     SendMessageW(GetParent(h), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(h), code), (LPARAM)h);
 }
 
-static int nav_count = 6;
-static const WCHAR *nav_names[] = { L"Appearance", L"OS themes", L"Elements", L"Sizes", L"Install files", L"Log" };
+static int nav_count = 8;
+static const WCHAR *nav_names[] = { L"Appearance", L"Colours", L"OS themes", L"Elements", L"Sizes", L"Window styles", L"Install files", L"Log" };
 
 static void paint_ctl(HWND h, HDC dc, RECT rc, Ctl *c)
 {
@@ -496,7 +543,7 @@ static void paint_ctl(HWND h, HDC dc, RECT rc, Ctl *c)
         txt(dc, L"ModernUI", &hdr, f_head, P.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         for (i = 0; i < nav_count; i++)
         {
-            RECT it = { 8, 66 + i * 44, w - 8, 66 + i * 44 + 38 };
+            RECT it = { 8, 62 + i * 42, w - 8, 62 + i * 42 + 36 };
             if (i == c->val)
             {
                 rr(dc, it, 8, P.card, P.border, 1);
@@ -509,6 +556,30 @@ static void paint_ctl(HWND h, HDC dc, RECT rc, Ctl *c)
         txt(dc, P.dark ? L"Dark theme active" : L"Light theme active", &r, f_small, P.sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         break;
     }
+    case T_COLOR:
+    {
+        COLORREF col = (COLORREF)c->val;
+        WCHAR hx[16];
+        r = rc; r.left = 1; r.top = 1; r.right = w - 2; r.bottom = hh - 2;
+        rr(dc, r, 8, col, P.border, 1);
+        _snwprintf(hx, 16, L"#%02X%02X%02X", GetRValue(col), GetGValue(col), GetBValue(col));
+        txt(dc, hx, &r, f_bold, text_on(col), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        break;
+    }
+    case T_PALETTE:
+        for (i = 0; i < NPAL; i++)
+        {
+            int cx0 = (i % 2) * 180, cy0 = (i / 2) * 62, k;
+            RECT cd = { cx0 + 1, cy0 + 1, cx0 + 174, cy0 + 56 };
+            COLORREF q[4];
+            q[0] = palettes[i].acc; q[1] = palettes[i].title; q[2] = palettes[i].win; q[3] = palettes[i].btn;
+            rr(dc, cd, 10, P.card, i == c->val ? P.accent : P.border, 1);
+            if (i == c->val) { RECT cd2 = { cd.left + 1, cd.top + 1, cd.right - 1, cd.bottom - 1 }; rr(dc, cd2, 9, P.card, P.accent, 1); }
+            r = cd; r.left += 12; r.bottom = cd.top + 30;
+            txt(dc, palettes[i].name, &r, f_bold, P.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            for (k = 0; k < 4; k++) circle(dc, cd.left + 20 + k * 30, cd.top + 40, 9, q[k], blend(q[k], P.text, 25), 1);
+        }
+        break;
     case T_PREVIEW:
         fillc(dc, rc, P.bg);
         r.left = 0; r.top = 0; r.right = w - 1; r.bottom = hh - 1;
@@ -554,14 +625,14 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         RECT rc;
         GetClientRect(h, &rc);
         SetFocus(GetParent(h));
-        if (c->type == T_SWITCH) { c->val = !c->val; InvalidateRect(h, NULL, FALSE); ctl_notify(h, 0x300); }
+        if (c->type == T_SWITCH) { c->val = !c->val; InvalidateRect(h, NULL, FALSE); ctl_notify(h, MUI_CHANGED); }
         else if (c->type == T_CHOICE)
         {
             WCHAR s[256]; int n = 1, i;
             GetWindowTextW(h, s, 256);
             for (i = 0; s[i]; i++) if (s[i] == L'|') n++;
             c->val = min(n - 1, max(0, (x - 3) * n / max(1, rc.right - 4)));
-            InvalidateRect(h, NULL, FALSE); ctl_notify(h, 0x300);
+            InvalidateRect(h, NULL, FALSE); ctl_notify(h, MUI_CHANGED);
         }
         else if (c->type == T_SWATCH)
         {
@@ -569,7 +640,7 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             if (idx >= 0 && idx <= 8)
             {
                 if (idx < 8) { g.accent = idx; g.use_custom = 0; } else g.use_custom = 1;
-                InvalidateRect(h, NULL, FALSE); ctl_notify(h, 0x300);
+                InvalidateRect(h, NULL, FALSE); ctl_notify(h, MUI_CHANGED);
             }
         }
         else if (c->type == T_SLIDER)
@@ -577,13 +648,27 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             SetCapture(h); c->pressed = 1;
             c->val = c->min + (x - 4) * (c->max - c->min) / max(1, rc.right - 8);
             c->val = min(c->max, max(c->min, c->val));
-            InvalidateRect(h, NULL, FALSE); ctl_notify(h, 0x300);
+            InvalidateRect(h, NULL, FALSE); ctl_notify(h, MUI_CHANGED);
         }
         else if (c->type == T_BUTTON) { SetCapture(h); c->pressed = 1; InvalidateRect(h, NULL, FALSE); }
+        else if (c->type == T_COLOR)
+        {
+            static COLORREF custom16[16];
+            CHOOSECOLORW cc;
+            memset(&cc, 0, sizeof(cc));
+            cc.lStructSize = sizeof(cc); cc.hwndOwner = GetParent(h); cc.rgbResult = (COLORREF)c->val;
+            cc.lpCustColors = custom16; cc.Flags = CC_RGBINIT | CC_FULLOPEN;
+            if (ChooseColorW(&cc)) { c->val = (int)cc.rgbResult; InvalidateRect(h, NULL, FALSE); ctl_notify(h, MUI_CHANGED); }
+        }
+        else if (c->type == T_PALETTE)
+        {
+            int idx = (y / 62) * 2 + (x / 180);
+            if (idx >= 0 && idx < NPAL && x < 360) { c->val = idx; InvalidateRect(h, NULL, FALSE); ctl_notify(h, MUI_CHANGED); }
+        }
         else if (c->type == T_NAV)
         {
-            int idx = (y - 66) / 44;
-            if (idx >= 0 && idx < nav_count && y >= 66) { c->val = idx; InvalidateRect(h, NULL, FALSE); ctl_notify(h, 0x300); }
+            int idx = (y - 62) / 42;
+            if (idx >= 0 && idx < nav_count && y >= 62) { c->val = idx; InvalidateRect(h, NULL, FALSE); ctl_notify(h, MUI_CHANGED); }
         }
         return 0;
     }
@@ -594,7 +679,7 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             GetClientRect(h, &rc);
             c->val = c->min + (x - 4) * (c->max - c->min) / max(1, rc.right - 8);
             c->val = min(c->max, max(c->min, c->val));
-            InvalidateRect(h, NULL, FALSE); ctl_notify(h, 0x300);
+            InvalidateRect(h, NULL, FALSE); ctl_notify(h, MUI_CHANGED);
         }
         return 0;
     case WM_LBUTTONUP:
@@ -643,7 +728,8 @@ static ColF colf[] = {
     { L"TitleTextActive", &g.ttxt_a }, { L"TitleTextInactive", &g.ttxt_i }, { L"GradActive", &g.grad_a },
     { L"GradInactive", &g.grad_i }, { L"Face", &g.face }, { L"Window", &g.win }, { L"WindowText", &g.wtxt },
     { L"Menu", &g.menu }, { L"MenuText", &g.mtxt }, { L"Hilight", &g.hi }, { L"HilightText", &g.hitxt },
-    { L"CloseColor", &g.close_col }, { L"HoverColor", &g.hover_col }, { L"FillColor", &g.fill_col }
+    { L"CloseColor", &g.close_col }, { L"HoverColor", &g.hover_col }, { L"FillColor", &g.fill_col },
+    { L"ButtonFill", &g.btn_fill }, { L"ButtonHover", &g.btn_hover }, { L"ButtonPressed", &g.btn_press }, { L"ScrollThumb", &g.thumb }
 };
 #define NINT (int)(sizeof(intf) / sizeof(intf[0]))
 #define NCOL (int)(sizeof(colf) / sizeof(colf[0]))
@@ -663,11 +749,12 @@ static void defaults(void)
     g.auto_text = 1; g.dark_from = 19; g.light_from = 7;
     g.cap_btn = g.mod_btn = g.edges = g.scroll = g.menus = g.ctrls = 1;
     fill_win11();
+    sync_derived();
 }
 
 static void clamp_cfg(void)
 {
-    if (g.os < 0 || g.os > 4) g.os = 0;
+    if (g.os < 0 || g.os > 5) g.os = 0;
     if (g.theme < 0 || g.theme > 2) g.theme = 0;
     if (g.accent < 0 || g.accent > 7) g.accent = 0;
     if (g.cap_style < 0 || g.cap_style > 3) g.cap_style = 0;
@@ -707,6 +794,13 @@ static void push_to_controls(void)
     cset(dlg(ID_SCROLL), g.scroll); cset(dlg(ID_MENUS), g.menus); cset(dlg(ID_CTRLS), g.ctrls);
     cset(dlg(ID_CAPH), g.cap_h); cset(dlg(ID_CAPW), g.cap_w); cset(dlg(ID_BORDER), g.border); cset(dlg(ID_SCRW), g.scr_w);
     cset(dlg(ID_OSTHEME), g.os); cset(dlg(ID_GRAD), g.grad_on); cset(dlg(ID_CAPSTYLE), g.cap_style); cset(dlg(ID_RADIUS), g.radius);
+    cset(dlg(ID_Q_ACC), (int)g.hi); cset(dlg(ID_Q_TITLE), (int)g.title_a); cset(dlg(ID_Q_WIN), (int)g.win); cset(dlg(ID_Q_BTN), (int)cur_btn());
+    {
+        int pi, sel = -1;
+        for (pi = 0; pi < NPAL; pi++)
+            if (palettes[pi].acc == g.hi && palettes[pi].title == g.title_a && palettes[pi].win == g.win && palettes[pi].btn == cur_btn()) sel = pi;
+        cset(dlg(ID_PALETTE), sel);
+    }
     _snwprintf(b, 16, L"%02X%02X%02X", GetRValue(g.custom), GetGValue(g.custom), GetBValue(g.custom));
     SetWindowTextW(g_hex, b);
     for (i = 0; i < 8; i++)
@@ -837,6 +931,25 @@ static void apply_cfg(void)
         c[21]=blend(g.face, ftxt, dark ? 70 : 55); c[22]=blend(g.face, ftxt, 50);
         c[23]=blend(g.win, wtxt, dark ? 8 : 5); c[24]=g.hi; c[25]=g.hi;
         SetSysColors((int)(sizeof(idx) / sizeof(idx[0])), idx, c);
+        {   /* SetSysColors only changes the running session: write the registry too so every new app gets the colours */
+            static const WCHAR *rn[] = { L"ActiveTitle", L"InactiveTitle", L"TitleText", L"InactiveTitleText",
+                L"GradientActiveTitle", L"GradientInactiveTitle", L"ActiveBorder", L"InactiveBorder", L"WindowFrame",
+                L"ButtonFace", L"Window", L"WindowText", L"ButtonText", L"Menu", L"MenuText", L"MenuBar", L"Hilight",
+                L"HilightText", L"ButtonShadow", L"ButtonHilight", L"ButtonLight", L"ButtonDkShadow", L"GrayText",
+                L"Scrollbar", L"HotTrackingColor", L"MenuHilight" };
+            HKEY ck;
+            if (!RegCreateKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Colors", 0, NULL, 0, KEY_WRITE, NULL, &ck, NULL))
+            {
+                for (i = 0; i < (int)(sizeof(idx) / sizeof(idx[0])); i++)
+                {
+                    WCHAR v[32];
+                    _snwprintf(v, 32, L"%d %d %d", GetRValue(c[i]), GetGValue(c[i]), GetBValue(c[i]));
+                    RegSetValueExW(ck, rn[i], 0, REG_SZ, (BYTE *)v, (DWORD)((wcslen(v) + 1) * sizeof(WCHAR)));
+                }
+                RegCloseKey(ck);
+                logf_(L"System colours saved to the registry (HKCU\\Control Panel\\Colors)");
+            }
+        }
         SystemParametersInfoW(SPI_SETGRADIENTCAPTIONS, 0, (PVOID)(INT_PTR)g.grad_on, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
         logf_(L"Colours applied (%s theme, gradient %s, auto text %s)", os_names[g.os], g.grad_on ? L"on" : L"off", a ? L"on" : L"off");
     }
@@ -1083,6 +1196,642 @@ static void refresh_seen(void)
     SetWindowTextW(g_status, b);
 }
 
+/* ===================================================================== */
+/*  msstyles (XP-format visual style) engine                              */
+/*  - activate / disable a style (Wine's uxtheme reads ThemeManager keys)  */
+/*  - build a recoloured copy: bitmaps per group and per state + colours   */
+/* ===================================================================== */
+#define MAX_STYLES 64
+static WCHAR g_styleName[MAX_STYLES][64];
+static int g_nstyles;
+
+typedef struct { WCHAR res[112]; int group, count, vertical; } ImgInfo;
+typedef struct { int use[3]; COLORREF c[3]; } GrpCol;   /* normal, hover, pressed */
+
+static void style_path(int idx, WCHAR *out)
+{
+    _snwprintf(out, MAX_PATH, L"%s\\styles\\%s\\%s.msstyles", g_dir, g_styleName[idx], g_styleName[idx]);
+}
+
+static void scan_styles(void)
+{
+    WCHAR pat[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+
+    g_nstyles = 0;
+    SendMessageW(g_stList, CB_RESETCONTENT, 0, 0);
+    _snwprintf(pat, MAX_PATH, L"%s\\styles\\*", g_dir);
+    h = FindFirstFileW(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do {
+            WCHAR f[MAX_PATH];
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+            _snwprintf(f, MAX_PATH, L"%s\\styles\\%s\\%s.msstyles", g_dir, fd.cFileName, fd.cFileName);
+            if (!exists(f) || g_nstyles >= MAX_STYLES) continue;
+            wcsncpy(g_styleName[g_nstyles], fd.cFileName, 63);
+            SendMessageW(g_stList, CB_ADDSTRING, 0, (LPARAM)fd.cFileName);
+            g_nstyles++;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    if (g_nstyles) SendMessageW(g_stList, CB_SETCURSEL, 0, 0);
+}
+
+/* multi-string resource -> array of pointers into a copy; returns count */
+static int read_multisz(HMODULE m, LPCWSTR type, WCHAR **buf, WCHAR *ptrs[], int maxp)
+{
+    HRSRC r = FindResourceW(m, MAKEINTRESOURCEW(1), type);
+    DWORD sz;
+    const WCHAR *src;
+    WCHAR *p;
+    int n = 0;
+
+    *buf = NULL;
+    if (!r) return 0;
+    sz = SizeofResource(m, r);
+    src = LockResource(LoadResource(m, r));
+    if (!src || !sz) return 0;
+    *buf = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sz + 8);
+    memcpy(*buf, src, sz);
+    for (p = *buf; *p && n < maxp; p += wcslen(p) + 1) ptrs[n++] = p;
+    return n;
+}
+
+static void load_style_variants(void)
+{
+    int sel = (int)SendMessageW(g_stList, CB_GETCURSEL, 0, 0);
+    WCHAR path[MAX_PATH], *buf, *names[32];
+    HMODULE m;
+    int i, n;
+
+    SendMessageW(g_stColor, CB_RESETCONTENT, 0, 0);
+    if (sel < 0 || sel >= g_nstyles) return;
+    style_path(sel, path);
+    m = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE);
+    if (!m) { logf_(L"Cannot open %s (error %lu)", path, GetLastError()); return; }
+    n = read_multisz(m, L"COLORNAMES", &buf, names, 32);
+    for (i = 0; i < n; i++) SendMessageW(g_stColor, CB_ADDSTRING, 0, (LPARAM)names[i]);
+    if (buf) HeapFree(GetProcessHeap(), 0, buf);
+    FreeLibrary(m);
+    SendMessageW(g_stColor, CB_SETCURSEL, 0, 0);
+}
+
+static void mkdirs(const WCHAR *path)
+{
+    WCHAR tmp[MAX_PATH], *p;
+    wcsncpy(tmp, path, MAX_PATH - 1); tmp[MAX_PATH - 1] = 0;
+    for (p = tmp + 3; *p; p++)
+        if (*p == L'\\') { *p = 0; CreateDirectoryW(tmp, NULL); *p = L'\\'; }
+    CreateDirectoryW(tmp, NULL);
+}
+
+static void activate_style(void)
+{
+    int sel = (int)SendMessageW(g_stList, CB_GETCURSEL, 0, 0), ci = (int)SendMessageW(g_stColor, CB_GETCURSEL, 0, 0);
+    WCHAR src[MAX_PATH], dir[MAX_PATH], dst[MAX_PATH], tmp[MAX_PATH + 8], win[MAX_PATH], color[64] = L"NormalColor", size[64] = L"NormalSize";
+    WCHAR *buf, *names[32];
+    HMODULE m;
+    HKEY k;
+    int n;
+
+    set_page(PG_LOG);
+    if (sel < 0 || sel >= g_nstyles) { logf_(L"No style selected. Put style folders in %s\\styles", g_dir); return; }
+    style_path(sel, src);
+    m = LoadLibraryExW(src, NULL, LOAD_LIBRARY_AS_DATAFILE);
+    if (m)
+    {
+        n = read_multisz(m, L"COLORNAMES", &buf, names, 32);
+        if (ci >= 0 && ci < n) wcsncpy(color, names[ci], 63);
+        if (buf) HeapFree(GetProcessHeap(), 0, buf);
+        n = read_multisz(m, L"SIZENAMES", &buf, names, 32);
+        if (n > 0) wcsncpy(size, names[0], 63);
+        if (buf) HeapFree(GetProcessHeap(), 0, buf);
+        FreeLibrary(m);
+    }
+    GetWindowsDirectoryW(win, MAX_PATH);
+    _snwprintf(dir, MAX_PATH, L"%s\\resources\\themes\\%s", win, g_styleName[sel]);
+    mkdirs(dir);
+    _snwprintf(dst, MAX_PATH, L"%s\\%s.msstyles", dir, g_styleName[sel]);
+    _snwprintf(tmp, MAX_PATH + 7, L"%s.new", dst);
+    if (!CopyFileW(src, tmp, FALSE) || !MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING))
+    { logf_(L"FAIL: cannot copy style to %s (error %lu)", dst, GetLastError()); return; }
+    if (!RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager", 0, NULL, 0, KEY_WRITE, NULL, &k, NULL))
+    {
+        RegSetValueExW(k, L"ThemeActive", 0, REG_SZ, (BYTE *)L"1", 4);
+        RegSetValueExW(k, L"DllName", 0, REG_SZ, (BYTE *)dst, (DWORD)((wcslen(dst) + 1) * sizeof(WCHAR)));
+        RegSetValueExW(k, L"ColorName", 0, REG_SZ, (BYTE *)color, (DWORD)((wcslen(color) + 1) * sizeof(WCHAR)));
+        RegSetValueExW(k, L"SizeName", 0, REG_SZ, (BYTE *)size, (DWORD)((wcslen(size) + 1) * sizeof(WCHAR)));
+        RegCloseKey(k);
+        logf_(L"Style activated: %s  (colour %s, size %s)", g_styleName[sel], color, size);
+        logf_(L"Restart apps. It themes controls of apps that use common controls v6, scroll bars and dialogs.");
+        logf_(L"Wine itself draws the title bar: use OS themes / Colours for that.");
+    }
+    else logf_(L"FAIL: cannot write ThemeManager registry key");
+}
+
+static void disable_style(void)
+{
+    HKEY k;
+    set_page(PG_LOG);
+    if (!RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager", 0, NULL, 0, KEY_WRITE, NULL, &k, NULL))
+    {
+        RegSetValueExW(k, L"ThemeActive", 0, REG_SZ, (BYTE *)L"0", 4);
+        RegCloseKey(k);
+        logf_(L"Visual style disabled (classic controls). Restart apps.");
+    }
+}
+
+/* ---- ini helpers ---- */
+static void to_resname(const WCHAR *file, WCHAR *out, size_t cap)
+{
+    size_t i, n = 0;
+    WCHAR *dot;
+    for (i = 0; file[i] && n + 1 < cap; i++)
+    {
+        WCHAR ch = file[i];
+        if (ch == L'\\' || ch == L'/') ch = L'_';
+        out[n++] = towupper(ch);
+    }
+    out[n] = 0;
+    dot = wcsrchr(out, L'.');
+    if (dot) *dot = L'_';
+}
+
+static int group_of(const WCHAR *sec)
+{
+    WCHAR base[64];
+    size_t n = 0;
+    if (wcsstr(sec, L"::")) return -1;
+    while (sec[n] && sec[n] != L'.' && sec[n] != L'(' && n < 63) { base[n] = towlower(sec[n]); n++; }
+    base[n] = 0;
+    if (!wcscmp(base, L"window")) return 0;
+    if (!wcscmp(base, L"button")) return 1;
+    if (!wcscmp(base, L"scrollbar")) return 2;
+    if (!wcsncmp(base, L"task", 4) || !wcsncmp(base, L"start", 5) || !wcsncmp(base, L"traynotify", 10) ||
+        !wcscmp(base, L"explorerbar") || !wcscmp(base, L"placesbar") || !wcscmp(base, L"menuband")) return -1;
+    return 3;
+}
+
+/* parse one INI text and collect the bitmaps it uses */
+static void parse_images(const WCHAR *txt, ImgInfo **list, int *n, int *cap)
+{
+    const WCHAR *p = txt;
+    WCHAR sec[128] = L"";
+    WCHAR files[10][112];
+    int nf = 0, group = -1, count = 1, vertical = 0, have_sec = 0;
+
+#define FLUSH() do { int q; if (have_sec && group >= 0) for (q = 0; q < nf; q++) { \
+        int dup = 0, z; for (z = 0; z < *n; z++) if (!wcscmp((*list)[z].res, files[q])) { dup = 1; break; } \
+        if (!dup && *n < *cap) { wcscpy((*list)[*n].res, files[q]); (*list)[*n].group = group; (*list)[*n].count = count; (*list)[*n].vertical = vertical; (*n)++; } } \
+        nf = 0; count = 1; vertical = 0; } while (0)
+
+    while (*p)
+    {
+        const WCHAR *e = p;
+        WCHAR line[512];
+        size_t len;
+        while (*e && *e != L'\n') e++;
+        len = (size_t)(e - p);
+        if (len > 511) len = 511;
+        wcsncpy(line, p, len); line[len] = 0;
+        while (len && (line[len - 1] == L'\r' || line[len - 1] == L' ')) line[--len] = 0;
+        p = *e ? e + 1 : e;
+        {
+            WCHAR *l = line;
+            while (*l == L' ' || *l == L'\t') l++;
+            if (*l == L'[')
+            {
+                WCHAR *q = wcschr(l, L']');
+                FLUSH();
+                if (q) { *q = 0; wcsncpy(sec, l + 1, 127); sec[127] = 0; group = group_of(sec); have_sec = 1; }
+            }
+            else if (have_sec && group >= 0)
+            {
+                WCHAR *eq = wcschr(l, L'=');
+                if (eq)
+                {
+                    WCHAR key[48], *v = eq + 1;
+                    size_t kl = (size_t)(eq - l);
+                    if (kl > 47) kl = 47;
+                    wcsncpy(key, l, kl); key[kl] = 0;
+                    while (kl && key[kl - 1] == L' ') key[--kl] = 0;
+                    while (*v == L' ' || *v == L'\t') v++;
+                    if (!_wcsnicmp(key, L"imagefile", 9) || !_wcsicmp(key, L"glyphimagefile"))
+                    { if (nf < 10 && *v) to_resname(v, files[nf++], 112); }
+                    else if (!_wcsicmp(key, L"imagecount")) count = max(1, _wtoi(v));
+                    else if (!_wcsicmp(key, L"imagelayout")) vertical = !_wcsnicmp(v, L"vertical", 8);
+                }
+            }
+        }
+    }
+    FLUSH();
+#undef FLUSH
+}
+
+/* map pixel brightness onto a ramp of the target colour (keeps shading, borders, glyphs) */
+static void tint_pixel(BYTE *b, BYTE *g_, BYTE *r, COLORREF t)
+{
+    int lumv = (30 * *r + 59 * *g_ + 11 * *b) / 100, tr = GetRValue(t), tg = GetGValue(t), tb = GetBValue(t);
+    int lr, lg, lb, hr, hg, hb, o_r, o_g, o_b;
+    lr = tr / 4; lg = tg / 4; lb = tb / 4;
+    hr = tr + (255 - tr) * 88 / 100; hg = tg + (255 - tg) * 88 / 100; hb = tb + (255 - tb) * 88 / 100;
+    if (lumv < 128) { o_r = lr + (tr - lr) * lumv / 128; o_g = lg + (tg - lg) * lumv / 128; o_b = lb + (tb - lb) * lumv / 128; }
+    else { int u = lumv - 128; o_r = tr + (hr - tr) * u / 127; o_g = tg + (hg - tg) * u / 127; o_b = tb + (hb - tb) * u / 127; }
+    *r = (BYTE)o_r; *g_ = (BYTE)o_g; *b = (BYTE)o_b;
+}
+
+static void recolor_dib(BYTE *dib, DWORD size, int count, int vertical, const GrpCol *gc)
+{
+    BITMAPINFOHEADER *bi = (BITMAPINFOHEADER *)dib;
+    int bpp, w, h, x, y, topdown;
+    DWORD off, stride;
+    BYTE *bits;
+    COLORREF tg[4];
+    int use[4];
+
+    if (size < sizeof(*bi) || bi->biSize < 40) return;
+    bpp = bi->biBitCount;
+    if (bpp != 24 && bpp != 32) return;
+    w = bi->biWidth; h = bi->biHeight; topdown = h < 0; if (topdown) h = -h;
+    off = bi->biSize;
+    if (bi->biCompression == BI_BITFIELDS && bi->biSize == 40) off += 12;
+    stride = (DWORD)(((w * bpp + 31) / 32) * 4);
+    if (!w || !h || off + (DWORD)h * stride > size) return;
+    bits = dib + off;
+    if (count < 1) count = 1;
+
+    use[0] = gc->use[0]; use[1] = gc->use[1]; use[2] = gc->use[2]; use[3] = gc->use[0];
+    tg[0] = gc->c[0]; tg[1] = gc->c[1]; tg[2] = gc->c[2];
+    tg[3] = blend(gc->c[0], RGB(150,150,150), 65);   /* disabled: washed-out normal */
+
+    for (y = 0; y < h; y++)
+    {
+        int ly = topdown ? y : h - 1 - y;
+        BYTE *row = bits + (DWORD)y * stride;
+        for (x = 0; x < w; x++)
+        {
+            int slice = count == 1 ? 0 : (vertical ? ly * count / h : x * count / w), st = slice % 4;
+            BYTE *px = row + x * (bpp / 8);
+            if (!use[st]) continue;
+            if (bpp == 32)
+            {
+                int a = px[3], B = px[0], G = px[1], R = px[2];
+                if (a == 0) continue;
+                if (a < 255) { B = min(255, B * 255 / a); G = min(255, G * 255 / a); R = min(255, R * 255 / a); }
+                {
+                    BYTE b8 = (BYTE)B, g8 = (BYTE)G, r8 = (BYTE)R;
+                    tint_pixel(&b8, &g8, &r8, tg[st]);
+                    px[0] = (BYTE)(b8 * a / 255); px[1] = (BYTE)(g8 * a / 255); px[2] = (BYTE)(r8 * a / 255);
+                }
+            }
+            else
+            {
+                if (px[2] >= 250 && px[1] <= 6 && px[0] >= 250) continue;   /* magenta = transparent key */
+                tint_pixel(&px[0], &px[1], &px[2], tg[st]);
+            }
+        }
+    }
+}
+
+typedef struct { WORD lang; } LangBox;
+static BOOL CALLBACK lang_cb(HMODULE m, LPCWSTR t, LPCWSTR n, WORD l, LONG_PTR lp)
+{
+    ((LangBox *)lp)->lang = l;
+    return FALSE;
+}
+static WORD res_lang(HMODULE m, LPCWSTR type, LPCWSTR name)
+{
+    LangBox lb = { 1033 };
+    EnumResourceLanguagesW(m, type, name, lang_cb, (LONG_PTR)&lb);
+    return lb.lang;
+}
+
+/* rewrite colour keys inside [SysMetrics] / [Globals]; returns heap string */
+typedef struct { const WCHAR *key; COLORREF c; } KeyCol;
+static WCHAR *ini_patch(const WCHAR *txt, const KeyCol *kc, int nkc)
+{
+    size_t cap = wcslen(txt) + (size_t)nkc * 40 + 256, n = 0;
+    WCHAR *out = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cap * sizeof(WCHAR));
+    const WCHAR *p = txt;
+    int in_sys = 0;
+
+    while (*p)
+    {
+        const WCHAR *e = p;
+        size_t len;
+        int replaced = 0, i;
+        while (*e && *e != L'\n') e++;
+        len = (size_t)(e - p) + (*e ? 1 : 0);
+        if (*p == L'[') in_sys = !_wcsnicmp(p, L"[SysMetrics]", 12);
+        else if (in_sys)
+            for (i = 0; i < nkc; i++)
+            {
+                size_t kl = wcslen(kc[i].key);
+                if (!_wcsnicmp(p, kc[i].key, kl))
+                {
+                    const WCHAR *q = p + kl;
+                    while (*q == L' ' || *q == L'\t') q++;
+                    if (*q == L'=')
+                    {
+                        n += _snwprintf(out + n, cap - n - 1, L"%s = %d %d %d\r\n", kc[i].key,
+                                        GetRValue(kc[i].c), GetGValue(kc[i].c), GetBValue(kc[i].c));
+                        replaced = 1;
+                        break;
+                    }
+                }
+            }
+        if (!replaced) { memcpy(out + n, p, len * sizeof(WCHAR)); n += len; }
+        p += len;
+    }
+    out[n] = 0;
+    return out;
+}
+
+static int parse_hex_str(const WCHAR *s, COLORREF *out)
+{
+    unsigned long v;
+    if (*s == L'#') s++;
+    if (wcslen(s) != 6) return 0;
+    v = wcstoul(s, NULL, 16);
+    *out = RGB((v >> 16) & 255, (v >> 8) & 255, v & 255);
+    return 1;
+}
+
+static void read_groups(GrpCol gc[4])
+{
+    int gi, si;
+    for (gi = 0; gi < 4; gi++)
+    {
+        WCHAR b[32];
+        memset(&gc[gi], 0, sizeof(gc[gi]));
+        for (si = 0; si < 3; si++)
+        {
+            GetWindowTextW(g_gedit[gi * 3 + si], b, 32);
+            gc[gi].use[si] = parse_hex_str(b, &gc[gi].c[si]);
+        }
+        if (gc[gi].use[0])
+        {
+            COLORREF n = gc[gi].c[0];
+            int dark = lum(n) < 110;
+            if (!gc[gi].use[1]) { gc[gi].c[1] = blend(n, dark ? RGB(255,255,255) : RGB(255,255,255), dark ? 22 : 16); gc[gi].use[1] = 1; }
+            if (!gc[gi].use[2]) { gc[gi].c[2] = blend(n, RGB(0,0,0), 18); gc[gi].use[2] = 1; }
+        }
+    }
+}
+
+static void fill_groups_from_theme(void)
+{
+    COLORREF a = g.hi, ti = g.title_a, bt = cur_btn(), win = g.win, face = g.face;
+    COLORREF v[12] = {
+        ti, blend(ti, a, 25), a,
+        bt, blend(bt, a, 30), a,
+        blend(win, g.wtxt, 18), blend(win, a, 40), a,
+        face, blend(face, a, 20), blend(face, a, 40) };
+    int i;
+    WCHAR b[16];
+    for (i = 0; i < 12; i++)
+    {
+        _snwprintf(b, 16, L"%02X%02X%02X", GetRValue(v[i]), GetGValue(v[i]), GetBValue(v[i]));
+        SetWindowTextW(g_gedit[i], b);
+    }
+}
+
+static void build_custom_style(void)
+{
+    int sel = (int)SendMessageW(g_stList, CB_GETCURSEL, 0, 0), ci = (int)SendMessageW(g_stColor, CB_GETCURSEL, 0, 0);
+    WCHAR src[MAX_PATH], outname[96], outdir[MAX_PATH], outfile[MAX_PATH];
+    WCHAR *fnbuf = NULL, *fn[64], *snbuf = NULL, *sn[16], *cnbuf = NULL, *cn[16];
+    HMODULE m;
+    HANDLE up;
+    GrpCol gc[4];
+    ImgInfo *imgs;
+    int nimg = 0, cap = 1024, nfn, nsn, ncn, si, i, done = 0, ini_on = cget(dlg(ID_ST_INI));
+    struct { WCHAR name[64]; WCHAR *text; DWORD bytes; WORD lang; } inis[16];
+    int ninis = 0;
+    BYTE *keep[1500];
+    int nkeep = 0;
+    KeyCol kc[16];
+    int nkc = 0;
+
+    set_page(PG_LOG);
+    if (sel < 0 || sel >= g_nstyles) { logf_(L"Choose a base style first (folder: %s\\styles)", g_dir); return; }
+    read_groups(gc);
+    if (!gc[0].use[0] && !gc[0].use[1] && !gc[0].use[2] && !gc[1].use[0] && !gc[1].use[1] && !gc[1].use[2] &&
+        !gc[2].use[0] && !gc[2].use[1] && !gc[2].use[2] && !gc[3].use[0] && !gc[3].use[1] && !gc[3].use[2] && !ini_on)
+    { logf_(L"Nothing to change: fill at least one colour box or enable 'write theme colours'."); return; }
+
+    style_path(sel, src);
+    _snwprintf(outname, 96, L"%s-ModernUI", g_styleName[sel]);
+    _snwprintf(outdir, MAX_PATH, L"%s\\styles\\%s", g_dir, outname);
+    mkdirs(outdir);
+    _snwprintf(outfile, MAX_PATH, L"%s\\%s.msstyles", outdir, outname);
+
+    logf_(L"--- BUILD CUSTOM STYLE from %s ---", g_styleName[sel]);
+    m = LoadLibraryExW(src, NULL, LOAD_LIBRARY_AS_DATAFILE);
+    if (!m) { logf_(L"FAIL: cannot open %s (error %lu)", src, GetLastError()); return; }
+    nfn = read_multisz(m, L"FILERESNAMES", &fnbuf, fn, 64);
+    nsn = read_multisz(m, L"SIZENAMES", &snbuf, sn, 16);
+    ncn = read_multisz(m, L"COLORNAMES", &cnbuf, cn, 16);
+    if (!nfn || !nsn || !ncn || ci < 0 || ci >= ncn) { logf_(L"FAIL: not a valid XP-format .msstyles (missing name tables)"); goto cleanup_m; }
+    logf_(L"Colour scheme: %s   sizes: %d", cn[ci], nsn);
+
+    if (ini_on)
+    {
+        static const WCHAR *k_[] = { L"ActiveCaption", L"GradientActiveCaption", L"InactiveCaption", L"GradientInactiveCaption",
+            L"CaptionText", L"InactiveCaptionText", L"Window", L"Btnface", L"Menu", L"MenuBar", L"Highlight", L"HotTracking",
+            L"MenuHilight", L"MenuText", L"HighlightText" };
+        COLORREF v_[] = { g.title_a, g.grad_on ? g.grad_a : g.title_a, g.title_i, g.grad_on ? g.grad_i : g.title_i,
+            g.ttxt_a, g.ttxt_i, g.win, g.face, g.menu, g.menu, g.hi, g.hi, g.hi, g.mtxt, g.hitxt };
+        for (nkc = 0; nkc < 15; nkc++) { kc[nkc].key = k_[nkc]; kc[nkc].c = v_[nkc]; }
+    }
+
+    imgs = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(ImgInfo) * cap);
+    for (si = 0; si < nsn && ninis < 16; si++)
+    {
+        int idx = nsn * ci + si;
+        HRSRC r;
+        const WCHAR *t;
+        DWORD bytes;
+        if (idx >= nfn) break;
+        r = FindResourceW(m, fn[idx], L"TEXTFILE");
+        if (!r) { logf_(L"  note: INI %s not found", fn[idx]); continue; }
+        bytes = SizeofResource(m, r);
+        t = LockResource(LoadResource(m, r));
+        {
+            WCHAR *copy = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, bytes + 8);
+            memcpy(copy, t, bytes);
+            parse_images(copy, &imgs, &nimg, &cap);
+            if (nkc)
+            {
+                WCHAR *patched = ini_patch(copy, kc, nkc);
+                HeapFree(GetProcessHeap(), 0, copy);
+                copy = patched;
+                bytes = (DWORD)(wcslen(copy) * sizeof(WCHAR));
+            }
+            wcsncpy(inis[ninis].name, fn[idx], 63);
+            inis[ninis].text = copy; inis[ninis].bytes = bytes; inis[ninis].lang = res_lang(m, L"TEXTFILE", fn[idx]);
+            ninis++;
+        }
+    }
+    logf_(L"Found %d bitmaps to consider, %d INI files", nimg, ninis);
+
+    if (!CopyFileW(src, outfile, FALSE)) { logf_(L"FAIL: cannot create %s (error %lu)", outfile, GetLastError()); goto cleanup_i; }
+    SetFileAttributesW(outfile, FILE_ATTRIBUTE_NORMAL);
+    up = BeginUpdateResourceW(outfile, FALSE);
+    if (!up) { logf_(L"FAIL: BeginUpdateResource error %lu", GetLastError()); goto cleanup_i; }
+
+    for (i = 0; i < nimg && nkeep < 1490; i++)
+    {
+        const GrpCol *g_ = &gc[imgs[i].group];
+        HRSRC r;
+        DWORD sz;
+        const BYTE *data;
+        BYTE *copy;
+        WORD lang;
+        if (!g_->use[0] && !g_->use[1] && !g_->use[2]) continue;
+        r = FindResourceW(m, imgs[i].res, MAKEINTRESOURCEW(2));
+        if (!r) continue;
+        sz = SizeofResource(m, r);
+        data = LockResource(LoadResource(m, r));
+        if (!data || !sz) continue;
+        copy = HeapAlloc(GetProcessHeap(), 0, sz);
+        memcpy(copy, data, sz);
+        recolor_dib(copy, sz, imgs[i].count, imgs[i].vertical, g_);
+        lang = res_lang(m, MAKEINTRESOURCEW(2), imgs[i].res);
+        if (UpdateResourceW(up, MAKEINTRESOURCEW(2), imgs[i].res, lang, copy, sz)) done++;
+        keep[nkeep++] = copy;
+    }
+    logf_(L"Recoloured %d bitmaps", done);
+    for (i = 0; i < ninis; i++)
+        if (nkc && !UpdateResourceW(up, L"TEXTFILE", inis[i].name, inis[i].lang, inis[i].text, inis[i].bytes))
+            logf_(L"  FAIL updating %s", inis[i].name);
+    if (!EndUpdateResourceW(up, FALSE)) logf_(L"FAIL: EndUpdateResource error %lu (style not written)", GetLastError());
+    else
+    {
+        logf_(L"OK: %s", outfile);
+        scan_styles();
+        for (i = 0; i < g_nstyles; i++) if (!wcscmp(g_styleName[i], outname)) SendMessageW(g_stList, CB_SETCURSEL, i, 0);
+        load_style_variants();
+        SendMessageW(g_stColor, CB_SETCURSEL, ci, 0);
+        activate_style();
+    }
+    for (i = 0; i < nkeep; i++) HeapFree(GetProcessHeap(), 0, keep[i]);
+cleanup_i:
+    for (i = 0; i < ninis; i++) HeapFree(GetProcessHeap(), 0, inis[i].text);
+    HeapFree(GetProcessHeap(), 0, imgs);
+cleanup_m:
+    if (fnbuf) HeapFree(GetProcessHeap(), 0, fnbuf);
+    if (snbuf) HeapFree(GetProcessHeap(), 0, snbuf);
+    if (cnbuf) HeapFree(GetProcessHeap(), 0, cnbuf);
+    FreeLibrary(m);
+}
+
+/* ------------------------------------------------- panel state (everything except the theme itself) */
+typedef struct { WCHAR key[24]; WCHAR val[MAX_PATH]; } KV;
+static const WCHAR *panel_keys[] = { L"StyleName", L"StyleColor", L"ExtraPrefix", L"PackageDir", L"CompComdlg", L"CompComctl",
+    L"CompUser32", L"CompWin32u", L"StyleIni", L"G0", L"G1", L"G2", L"G3", L"G4", L"G5", L"G6", L"G7", L"G8", L"G9", L"G10", L"G11",
+    L"WinX", L"WinY", L"Page" };
+#define NPK (int)(sizeof(panel_keys) / sizeof(panel_keys[0]))
+
+static void kv_set(KV *kv, int i, const WCHAR *val) { wcsncpy(kv[i].val, val, MAX_PATH - 1); kv[i].val[MAX_PATH - 1] = 0; }
+
+static void panel_collect(KV *kv)
+{
+    WCHAR b[MAX_PATH];
+    RECT wr;
+    int i, sel = (int)SendMessageW(g_stList, CB_GETCURSEL, 0, 0);
+
+    for (i = 0; i < NPK; i++) { wcsncpy(kv[i].key, panel_keys[i], 23); kv[i].val[0] = 0; }
+    kv_set(kv, 0, (sel >= 0 && sel < g_nstyles) ? g_styleName[sel] : L"");
+    _snwprintf(b, MAX_PATH, L"%d", (int)SendMessageW(g_stColor, CB_GETCURSEL, 0, 0)); kv_set(kv, 1, b);
+    GetWindowTextW(g_extra, b, MAX_PATH); kv_set(kv, 2, b);
+    kv_set(kv, 3, g_dir);
+    _snwprintf(b, MAX_PATH, L"%d", cget(dlg(ID_C_COMDLG))); kv_set(kv, 4, b);
+    _snwprintf(b, MAX_PATH, L"%d", cget(dlg(ID_C_COMCTL))); kv_set(kv, 5, b);
+    _snwprintf(b, MAX_PATH, L"%d", cget(dlg(ID_C_USER32))); kv_set(kv, 6, b);
+    _snwprintf(b, MAX_PATH, L"%d", cget(dlg(ID_C_WIN32U))); kv_set(kv, 7, b);
+    _snwprintf(b, MAX_PATH, L"%d", cget(dlg(ID_ST_INI))); kv_set(kv, 8, b);
+    for (i = 0; i < 12; i++) { GetWindowTextW(g_gedit[i], b, 32); kv_set(kv, 9 + i, b); }
+    GetWindowRect(g_hwnd, &wr);
+    _snwprintf(b, MAX_PATH, L"%d", (int)wr.left); kv_set(kv, 21, b);
+    _snwprintf(b, MAX_PATH, L"%d", (int)wr.top); kv_set(kv, 22, b);
+    _snwprintf(b, MAX_PATH, L"%d", g_curpage); kv_set(kv, 23, b);
+}
+
+static void panel_apply(const KV *kv, int restore_window)
+{
+    int i, idx;
+    if (kv[0].val[0])
+    {
+        idx = (int)SendMessageW(g_stList, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)kv[0].val);
+        if (idx >= 0) { SendMessageW(g_stList, CB_SETCURSEL, idx, 0); load_style_variants(); }
+    }
+    if (kv[1].val[0]) SendMessageW(g_stColor, CB_SETCURSEL, _wtoi(kv[1].val), 0);
+    SetWindowTextW(g_extra, kv[2].val);
+    if (kv[4].val[0]) cset(dlg(ID_C_COMDLG), _wtoi(kv[4].val));
+    if (kv[5].val[0]) cset(dlg(ID_C_COMCTL), _wtoi(kv[5].val));
+    if (kv[6].val[0]) cset(dlg(ID_C_USER32), _wtoi(kv[6].val));
+    if (kv[7].val[0]) cset(dlg(ID_C_WIN32U), _wtoi(kv[7].val));
+    if (kv[8].val[0]) cset(dlg(ID_ST_INI), _wtoi(kv[8].val));
+    for (i = 0; i < 12; i++) SetWindowTextW(g_gedit[i], kv[9 + i].val);
+    if (restore_window && kv[21].val[0] && kv[22].val[0])
+        SetWindowPos(g_hwnd, NULL, _wtoi(kv[21].val), _wtoi(kv[22].val), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    if (kv[23].val[0]) set_page(max(0, min(PG_COUNT - 1, _wtoi(kv[23].val))));
+}
+
+static void panel_to_ini(const WCHAR *path)
+{
+    KV kv[NPK];
+    int i;
+    panel_collect(kv);
+    for (i = 0; i < NPK; i++) WritePrivateProfileStringW(L"PANEL", kv[i].key, kv[i].val, path);
+}
+
+static void panel_from_ini(const WCHAR *path)
+{
+    KV kv[NPK];
+    int i;
+    for (i = 0; i < NPK; i++)
+    {
+        wcsncpy(kv[i].key, panel_keys[i], 23);
+        GetPrivateProfileStringW(L"PANEL", panel_keys[i], L"", kv[i].val, MAX_PATH, path);
+    }
+    panel_apply(kv, 1);
+}
+
+static void panel_save_reg(void)
+{
+    KV kv[NPK];
+    HKEY k;
+    int i;
+    panel_collect(kv);
+    if (!RegCreateKeyExW(HKEY_CURRENT_USER, KEY_MODERN L"\\Panel", 0, NULL, 0, KEY_WRITE, NULL, &k, NULL))
+    {
+        for (i = 0; i < NPK; i++)
+            RegSetValueExW(k, kv[i].key, 0, REG_SZ, (BYTE *)kv[i].val, (DWORD)((wcslen(kv[i].val) + 1) * sizeof(WCHAR)));
+        RegCloseKey(k);
+    }
+}
+
+static void panel_load_reg(void)
+{
+    KV kv[NPK];
+    HKEY k;
+    int i;
+    for (i = 0; i < NPK; i++) { wcsncpy(kv[i].key, panel_keys[i], 23); kv[i].val[0] = 0; }
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, KEY_MODERN L"\\Panel", 0, KEY_READ, &k)) return;
+    for (i = 0; i < NPK; i++)
+    {
+        DWORD sz = (MAX_PATH - 1) * sizeof(WCHAR), type;
+        kv[i].val[0] = 0;
+        if (RegQueryValueExW(k, kv[i].key, NULL, &type, (BYTE *)kv[i].val, &sz) || type != REG_SZ) kv[i].val[0] = 0;
+    }
+    RegCloseKey(k);
+    panel_apply(kv, 1);
+}
+
 /* -------------------------------------------------------------- test window */
 static HWND g_test;
 static void open_test_window(void);
@@ -1233,6 +1982,14 @@ static HWND mkedit(int x, int y, int w, int h, int id, DWORD extra, int page)
     return e;
 }
 
+static HWND mkcombo(int x, int y, int w, int h, int id, int page)
+{
+    HWND e = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST, x, y, w, h, g_hwnd, (HMENU)(INT_PTR)id, g_inst, NULL);
+    SendMessageW(e, WM_SETFONT, (WPARAM)f_norm, TRUE);
+    if (page >= 0 && g_pagen[page] < 32) g_page[page][g_pagen[page]++] = e;
+    return e;
+}
+
 static void heading(const WCHAR *text, int page, int w)
 {
     HWND h = mk(T_LABEL, text, 224, 24, w, 34, 0, page);
@@ -1274,10 +2031,25 @@ static void create_ui(void)
     mk(T_SWITCH, L"Auto-adjust text colour to the background", X, y, W, 32, ID_AUTOTEXT, PG_LOOK); y += 36;
     mk(T_SWITCH, L"Use Segoe UI font (if installed)", X, y, W, 32, ID_SEGOE, PG_LOOK);
 
+    /* ---- Colours: palettes + four colours ---- */
+    heading(L"Colours", PG_COLOR, W); y = 62;
+    sublabel(L"Pick a palette, or choose the four colours yourself.", X, y, W + 20, PG_COLOR); y += 28;
+    mk(T_PALETTE, L"", X, y, 360, 190, ID_PALETTE, PG_COLOR); cset(dlg(ID_PALETTE), -1); y += 200;
+    {
+        static const WCHAR *ql[4] = { L"Accent colour", L"Title bar", L"Window background", L"Buttons and elements" };
+        for (i = 0; i < 4; i++)
+        {
+            sublabel(ql[i], X, y + 8, 170, PG_COLOR);
+            mk(T_COLOR, L"", X + 180, y, 180, 36, ID_Q_ACC + i, PG_COLOR);
+            y += 44;
+        }
+    }
+    sublabel(L"Text, borders and menus follow these colours automatically.", X, y, W + 20, PG_COLOR);
+
     /* ---- OS themes ---- */
     heading(L"OS themes", PG_OS, W); y = 62;
-    sublabel(L"Win 11, Win 7, Ubuntu, FlowOS, Mint. Edit anything, then save a .wtmx.", X, y, W + 20, PG_OS); y += 28;
-    mk(T_CHOICE, L"Win 11|Win 7|Ubuntu|FlowOS|Mint", X, y, W, 36, ID_OSTHEME, PG_OS); y += 44;
+    sublabel(L"Picking a theme sets everything. Changing any setting switches to Custom.", X, y, W + 20, PG_OS); y += 28;
+    mk(T_CHOICE, L"Win 11|Win 7|Ubuntu|FlowOS|Mint|Custom", X, y, W, 36, ID_OSTHEME, PG_OS); y += 44;
     mk(T_SWITCH, L"Title bar gradient", X, y, W, 32, ID_GRAD, PG_OS); y += 38;
     for (i = 0; i < 8; i++)
     {
@@ -1311,6 +2083,34 @@ static void create_ui(void)
     h = mk(T_SLIDER, L"Window border width (px)", X, y, W, 44, ID_BORDER, PG_SIZE); crange(h, 1, 6); y += 62;
     h = mk(T_SLIDER, L"Scroll bar width (px)", X, y, W, 44, ID_SCRW, PG_SIZE); crange(h, 10, 24);
 
+    /* ---- Window styles (.msstyles) ---- */
+    heading(L"Window styles", PG_STYLE, 660); y = 62;
+    sublabel(L"XP-format .msstyles in the 'styles' folder. They theme controls, scroll bars and dialogs;", X, y, 700, PG_STYLE); y += 20;
+    sublabel(L"Wine draws the title bar itself (use OS themes / Colours for that).", X, y, 700, PG_STYLE); y += 28;
+    sublabel(L"Style", X, y + 4, 60, PG_STYLE);
+    g_stList = mkcombo(X + 70, y, 290, 240, ID_ST_LIST, PG_STYLE);
+    sublabel(L"Scheme", X + 380, y + 4, 60, PG_STYLE);
+    g_stColor = mkcombo(X + 440, y, 170, 200, ID_ST_COLOR, PG_STYLE); y += 38;
+    h = mk(T_BUTTON, L"Activate style", X, y, 180, 36, ID_ST_ACTIVATE, PG_STYLE); cprimary(h);
+    mk(T_BUTTON, L"Disable (classic)", X + 190, y, 180, 36, ID_ST_DISABLE, PG_STYLE); y += 54;
+    sublabel(L"Recolour a copy of the style (hex RRGGBB, empty = unchanged, hover/pressed derive from normal):", X, y, 700, PG_STYLE); y += 28;
+    sublabel(L"Normal", X + 140, y, 80, PG_STYLE); sublabel(L"Hover", X + 226, y, 80, PG_STYLE); sublabel(L"Pressed", X + 312, y, 80, PG_STYLE); y += 22;
+    {
+        static const WCHAR *gl[4] = { L"Title bar & frame", L"Buttons", L"Scroll bars", L"Other controls" };
+        int r, c;
+        for (r = 0; r < 4; r++)
+        {
+            sublabel(gl[r], X, y + 4, 136, PG_STYLE);
+            for (c = 0; c < 3; c++)
+                g_gedit[r * 3 + c] = mkedit(X + 140 + 86 * c, y, 78, 24, ID_G0 + r * 3 + c, WS_BORDER | ES_UPPERCASE, PG_STYLE);
+            y += 32;
+        }
+    }
+    y += 4;
+    mk(T_SWITCH, L"Also write the theme colours into the style", X, y, 420, 32, ID_ST_INI, PG_STYLE); cset(dlg(ID_ST_INI), 1); y += 44;
+    mk(T_BUTTON, L"Fill from current theme", X, y, 200, 38, ID_ST_FILL, PG_STYLE);
+    h = mk(T_BUTTON, L"Create custom style and activate", X + 210, y, 270, 38, ID_ST_BUILD, PG_STYLE); cprimary(h);
+
     /* ---- Install ---- */
     heading(L"Install files", PG_FILES, 660); y = 62;
     sublabel(L"Replaces the DLLs in the Wine package and in every container. Originals are saved as .orig.", 224, y, 680, PG_FILES); y += 32;
@@ -1340,6 +2140,12 @@ static void create_ui(void)
     crange(dlg(ID_DARKFROM), 0, 23); crange(dlg(ID_LIGHTFROM), 0, 23);
 }
 
+/* any manual change of a theme setting switches the OS theme selector to Custom */
+static void mark_custom(void)
+{
+    if (g.os != 5) { g.os = 5; cset(dlg(ID_OSTHEME), 5); }
+}
+
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg)
@@ -1358,44 +2164,77 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_COMMAND:
     {
         int id = LOWORD(wp), code = HIWORD(wp);
-        if (id == ID_NAV && code == 0x300) { g_curpage = cget(dlg(ID_NAV)); relayout_page(); }
+
+        /* combo boxes of the Window styles page */
+        if (id == ID_ST_LIST && code == CBN_SELCHANGE) { load_style_variants(); return 0; }
+        if (id == ID_ST_COLOR) return 0;
+
+        if (id == ID_NAV && code == MUI_CHANGED) { g_curpage = cget(dlg(ID_NAV)); relayout_page(); }
         else if (code == EN_CHANGE)
         {
             if (g_loading) return 0;
-            if (id == ID_HEX) { pull_from_controls(); g.use_custom = 1; fill_win11(); push_to_controls(); refresh_all(); }
-            else if (id >= ID_H_TA && id <= ID_H_WIN) refresh_all();
+            if (id == ID_HEX)
+            {
+                pull_from_controls(); g.use_custom = 1;
+                if (g.os == 0) fill_win11(); else { g.hi = cur_accent(); g.hitxt = text_on(g.hi); g.os = 5; }
+                push_to_controls(); refresh_all();
+            }
+            else if (id >= ID_H_TA && id <= ID_H_WIN) { refresh_all(); mark_custom(); refresh_all(); }
         }
-        else if (code == 0x300)
+        else if (code == MUI_CHANGED)
         {
             switch (id)
             {
-            case ID_THEME: case ID_SWATCH: case ID_AUTOTEXT: case ID_DARKFROM: case ID_LIGHTFROM:
+            case ID_THEME:                      /* Light / Dark / Auto = the Windows 11 theme with that mode */
                 pull_from_controls(); fill_win11(); push_to_controls(); refresh_all(); break;
-            case ID_OSTHEME:
+            case ID_SWATCH: case ID_AUTOTEXT: case ID_DARKFROM: case ID_LIGHTFROM:
+                pull_from_controls();
+                if (g.os == 0) fill_win11();
+                else { if (id == ID_SWATCH) { g.hi = cur_accent(); g.hitxt = text_on(g.hi); } g.os = 5; }
+                push_to_controls(); refresh_all(); break;
+            case ID_OSTHEME:                    /* a theme sets EVERY setting */
                 pull_from_controls(); fill_preset(cget(dlg(ID_OSTHEME))); push_to_controls(); refresh_all(); break;
-            default:
-                refresh_all(); break;
+            case ID_PALETTE:
+            {
+                int pi = cget(dlg(ID_PALETTE));
+                pull_from_controls();
+                if (pi >= 0 && pi < NPAL) apply_four(palettes[pi].acc, palettes[pi].title, palettes[pi].win, palettes[pi].btn);
+                push_to_controls(); refresh_all(); break;
+            }
+            case ID_Q_ACC: case ID_Q_TITLE: case ID_Q_WIN: case ID_Q_BTN:
+                pull_from_controls();
+                apply_four((COLORREF)cget(dlg(ID_Q_ACC)), (COLORREF)cget(dlg(ID_Q_TITLE)),
+                           (COLORREF)cget(dlg(ID_Q_WIN)), (COLORREF)cget(dlg(ID_Q_BTN)));
+                push_to_controls(); refresh_all(); break;
+            case ID_C_COMDLG: case ID_C_COMCTL: case ID_C_USER32: case ID_C_WIN32U: case ID_ST_INI:
+                break;                          /* installer / style options are not theme settings */
+            default:                            /* any other setting: the theme becomes Custom */
+                refresh_all(); mark_custom(); refresh_all(); break;
             }
         }
         else if (code == BN_CLICKED)
         {
             switch (id)
             {
-            case ID_APPLY:   pull_from_controls(); update_palette(); apply_cfg(); break;
+            case ID_APPLY:   pull_from_controls(); update_palette(); apply_cfg(); panel_save_reg(); break;
             case ID_RESET:   reset_cfg(); load_cfg(); push_to_controls(); refresh_all(); break;
             case ID_INSTALL: run_files(0); break;
             case ID_RESTORE: run_files(1); break;
             case ID_VERIFY:  run_verify(); break;
             case ID_TEST:    open_test_window(); break;
+            case ID_ST_ACTIVATE: activate_style(); break;
+            case ID_ST_DISABLE:  disable_style(); break;
+            case ID_ST_FILL:     fill_groups_from_theme(); break;
+            case ID_ST_BUILD:    build_custom_style(); break;
             case ID_SAVETHEME:
             {
-                WCHAR path[MAX_PATH] = L"my-theme.wtmx", name[64], *s;
+                WCHAR path[MAX_PATH] = L"my-theme.wtmx", name[64], *p2;
                 pull_from_controls();
                 if (file_dialog(TRUE, path))
                 {
-                    s = wcsrchr(path, L'\\'); wcsncpy(name, s ? s + 1 : path, 63); name[63] = 0;
-                    if ((s = wcsrchr(name, L'.'))) *s = 0;
-                    if (save_wtmx(path, name)) logf_(L"Theme saved: %s", path);
+                    p2 = wcsrchr(path, L'\\'); wcsncpy(name, p2 ? p2 + 1 : path, 63); name[63] = 0;
+                    if ((p2 = wcsrchr(name, L'.'))) *p2 = 0;
+                    if (save_wtmx(path, name)) { panel_to_ini(path); logf_(L"Backup saved (theme + all settings): %s", path); }
                     else logf_(L"FAIL: could not write %s", path);
                     set_page(PG_LOG);
                 }
@@ -1406,8 +2245,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 WCHAR path[MAX_PATH] = L"";
                 if (file_dialog(FALSE, path))
                 {
-                    if (load_wtmx(path)) { push_to_controls(); refresh_all(); logf_(L"Theme loaded: %s  (press Apply to use it)", path); }
-                    else logf_(L"FAIL: %s is not a valid .wtmx theme file", path);
+                    if (load_wtmx(path)) { push_to_controls(); panel_from_ini(path); refresh_all(); logf_(L"Restored from %s  (press Apply to use it)", path); }
+                    else logf_(L"FAIL: %s is not a valid .wtmx file", path);
                 }
                 break;
             }
@@ -1416,6 +2255,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_DESTROY:
+        panel_save_reg();
         PostQuitMessage(0);
         return 0;
     }
@@ -1463,9 +2303,12 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show)
     g_hwnd = CreateWindowW(L"ModernUIPanel", L"ModernUI", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                            CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, hi, NULL);
     create_ui();
+    scan_styles();
+    load_style_variants();
     push_to_controls();
+    panel_load_reg();
     update_palette();
-    set_page(PG_LOOK);
+    set_page(g_curpage);
     ShowWindow(g_hwnd, show);
     UpdateWindow(g_hwnd);
 
