@@ -6,6 +6,7 @@ Original flat, Windows 11-style look-alike. No Microsoft files, fonts or icons a
 | Component | What it does |
 |-----------|--------------|
 | comdlg32.dll | Open/Save dialogs: recent-names dropdown while typing, details view, faster listing |
+| comctl32.dll | Progress bars (thin rounded track), plus flat tabs / sliders / toolbars / headers through the shared edge drawing |
 | user32.dll   | Modern push buttons / check boxes / radio buttons, new flat icons (error, warning, info, question, shield, app) |
 | win32u.so    | Title bar: solid colour, thin Win11-style minimize/maximize/restore/close glyphs (Unix side, ADVANCED) |
 
@@ -13,8 +14,8 @@ Colours, title-bar height, button width, border and scrollbar sizes and the font
 settings panel writes them, so they need no DLL change.
 
 ## Which files are needed
-- i386-windows\*.dll   (32-bit apps)   - comdlg32.dll, user32.dll
-- x86_64-windows\*.dll (64-bit apps)   - comdlg32.dll, user32.dll
+- i386-windows\*.dll   (32-bit apps)   - comdlg32.dll, comctl32.dll, user32.dll
+- x86_64-windows\*.dll (64-bit apps)   - comdlg32.dll, comctl32.dll, user32.dll
 - x86_64-unix\win32u.so (one file, used by 32-bit and 64-bit apps)
 
 ## Install
