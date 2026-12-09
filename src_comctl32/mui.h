@@ -1,7 +1,8 @@
 /*
  * ModernUI shared helpers (user32 + comctl32). LGPL 2.1 or later.
- * Settings: HKCU\Software\Wine\ModernUI  (DWORD values, default 1)
- *   Enabled, ModernButtons, FlatEdges, ModernScroll, ModernControls
+ * Settings: HKCU\Software\Wine\ModernUI (DWORD values)
+ *   flags (default 1): Enabled, ModernButtons, FlatEdges, ModernScroll, ModernControls
+ *   ints: ButtonRadius (default 7), ButtonGradient (default 0)
  */
 #ifndef MUI_H
 #define MUI_H
@@ -9,36 +10,56 @@
 #include "winreg.h"
 
 enum { MUI_MASTER, MUI_BUTTONS, MUI_EDGES, MUI_SCROLL, MUI_CTRLS, MUI_COUNT };
+enum { MUI_RADIUS, MUI_BTNGRAD, MUI_INTCOUNT };
+
+static BYTE mui_v[MUI_COUNT];
+static int mui_i[MUI_INTCOUNT];
+static LONG mui_loaded;
+
+static inline void mui_load(void)
+{
+    static const WCHAR *names[MUI_COUNT] = { L"Enabled", L"ModernButtons", L"FlatEdges", L"ModernScroll", L"ModernControls" };
+    static const WCHAR *inames[MUI_INTCOUNT] = { L"ButtonRadius", L"ButtonGradient" };
+    BYTE tmp[MUI_COUNT];
+    int itmp[MUI_INTCOUNT] = { 7, 0 };
+    HKEY key;
+    int i;
+
+    for (i = 0; i < MUI_COUNT; i++) tmp[i] = 1;
+    if (!RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Wine\\ModernUI", 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &key, NULL))
+    {
+        DWORD one = 1;
+        for (i = 0; i < MUI_COUNT; i++)
+        {
+            DWORD d, size = sizeof(d), type;
+            if (!RegQueryValueExW(key, names[i], NULL, &type, (BYTE *)&d, &size) && type == REG_DWORD) tmp[i] = d != 0;
+        }
+        for (i = 0; i < MUI_INTCOUNT; i++)
+        {
+            DWORD d, size = sizeof(d), type;
+            if (!RegQueryValueExW(key, inames[i], NULL, &type, (BYTE *)&d, &size) && type == REG_DWORD) itmp[i] = (int)d;
+        }
+        /* tell the settings panel that this bitness really loads the modified DLL */
+        RegSetValueExW(key, sizeof(void *) == 8 ? L"Seen64" : L"Seen32", 0, REG_DWORD, (BYTE *)&one, sizeof(one));
+        RegCloseKey(key);
+    }
+    for (i = 0; i < MUI_COUNT; i++) mui_v[i] = tmp[i];
+    for (i = 0; i < MUI_INTCOUNT; i++) mui_i[i] = itmp[i];
+    if (mui_i[MUI_RADIUS] < 0) mui_i[MUI_RADIUS] = 0;
+    if (mui_i[MUI_RADIUS] > 20) mui_i[MUI_RADIUS] = 20;
+    mui_loaded = 1;
+}
 
 static inline BOOL mui_flag(int which)
 {
-    static LONG loaded;
-    static BYTE v[MUI_COUNT];
+    if (!mui_loaded) mui_load();
+    return which == MUI_MASTER ? mui_v[0] : (mui_v[0] && mui_v[which]);
+}
 
-    if (!loaded)
-    {
-        static const WCHAR *names[MUI_COUNT] = { L"Enabled", L"ModernButtons", L"FlatEdges", L"ModernScroll", L"ModernControls" };
-        BYTE tmp[MUI_COUNT];
-        HKEY key;
-        int i;
-
-        for (i = 0; i < MUI_COUNT; i++) tmp[i] = 1;
-        if (!RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Wine\\ModernUI", 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &key, NULL))
-        {
-            DWORD one = 1;
-            for (i = 0; i < MUI_COUNT; i++)
-            {
-                DWORD d, size = sizeof(d), type;
-                if (!RegQueryValueExW(key, names[i], NULL, &type, (BYTE *)&d, &size) && type == REG_DWORD) tmp[i] = d != 0;
-            }
-            /* tell the settings panel that this bitness really loads the modified DLL */
-            RegSetValueExW(key, sizeof(void *) == 8 ? L"Seen64" : L"Seen32", 0, REG_DWORD, (BYTE *)&one, sizeof(one));
-            RegCloseKey(key);
-        }
-        for (i = 0; i < MUI_COUNT; i++) v[i] = tmp[i];
-        loaded = 1;
-    }
-    return which == MUI_MASTER ? v[0] : (v[0] && v[which]);
+static inline int mui_int(int which)
+{
+    if (!mui_loaded) mui_load();
+    return mui_i[which];
 }
 
 static inline COLORREF mui_blend(COLORREF a, COLORREF b, int pct_b)
