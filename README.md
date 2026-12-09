@@ -31,3 +31,31 @@ settings panel writes them, so they need no DLL change.
   starting; recovery = reinstall the Wine package in Winlator. Try user32/comdlg32 first.
 
 License: LGPL 2.1 (same as Wine). Publish the source if you share the binaries.
+
+## OS themes and theme files (.wtmx)
+Panel page "OS themes": Win 11, Win 7, Ubuntu, FlowOS, Mint. Each sets title-bar colours, gradient on/off,
+title-bar button style (flat / aero / circle / square), corner roundness, sizes and accent. Every colour can be
+edited and saved as a `.wtmx` file (plain text, INI format) with "Save theme", restored with "Load theme", then "Apply".
+The themes are original approximations of each design language; no vendor images or fonts are used.
+
+## Hover effects
+Title-bar buttons (win32u.so), push buttons / check boxes / radio buttons (user32) and menu items change colour
+under the mouse. Needs the matching DLLs installed. "Open test window" in the panel shows the real drawing.
+
+## Colours, Custom theme, save / restore
+* **Colours page**: six ready palettes or four colours (accent, title bar, window background, buttons). Everything else is derived and text colour is auto-adjusted.
+* Picking an OS theme sets **all** settings. Changing any setting switches the selector to **Custom**.
+* **Save theme / Load theme** write a `.wtmx` text file with the whole theme **and** the panel state (style choice, colour boxes, install switches, extra prefix folder, window position, package folder).
+* The same state is also kept in `HKCU\Software\Wine\ModernUI` and `...\Panel`, so the panel reopens as you left it.
+
+## Window styles (.msstyles)
+Put XP-format style folders in `styles\<name>\<name>.msstyles` (two samples are included). Panel page "Window styles":
+activate / disable a style, or build a recoloured copy (per group: normal, hover, pressed). See `docs/STYLE_ANALYSIS.md`.
+
+## Animated cursors
+`user32` gets animated busy (`ocr_wait.ani`) and working-in-background (`ocr_appstarting.ani`) cursors. The workflow checks
+which resource syntax `wrc` accepts; if it cannot embed .ani files the static cursors stay. Copies are in the package `cursors` folder.
+`tools_make_cursors.py` regenerates them.
+
+## Running the build
+`build.yml` has **no automatic trigger**: Actions -> "Build ModernUI v5" -> Run workflow (the file must be on the default branch).

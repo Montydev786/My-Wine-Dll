@@ -1,8 +1,6 @@
 name: Build ModernUI v5
 
 on:
-  push:
-    branches: ["**"]
   workflow_dispatch:
     inputs:
       wine_repo:
@@ -75,7 +73,7 @@ jobs:
             echo "=== OVERLAY ==="
             cp -v src/*                       wine/dlls/comdlg32/
             cp -v src_user32/*.c src_user32/mui.h  wine/dlls/user32/
-            cp -v src_user32/resources/*.ico       wine/dlls/user32/resources/
+            cp -v src_user32/resources/*.ico src_user32/resources/*.ani wine/dlls/user32/resources/
             cp -v src_comctl32/*.c src_comctl32/mui.h wine/dlls/comctl32/
             cp -v src_win32u/*.c                   wine/dlls/win32u/
           } 2>&1 | tee -a "$LOGDIR/build.log"
@@ -89,6 +87,31 @@ jobs:
             # FreeType is KEPT enabled (win32u.so needs it for fonts)
             FLAGS="--without-x --without-gnutls --without-dbus --without-sane --without-usb --without-v4l2 --without-gphoto --without-pcsclite --without-wayland --without-opengl --without-vulkan --without-alsa --without-pulse --without-oss --without-cups --without-sdl --without-krb5 --without-gstreamer --without-capi --without-unwind --without-netapi --without-pcap --without-ffmpeg --without-opencl --without-udev --without-inotify --disable-tests"
             ../wine/configure --enable-archs=i386,x86_64 $FLAGS
+          } 2>&1 | tee -a "$LOGDIR/build.log"
+
+      - name: Animated cursors (wait / working in background)
+        continue-on-error: true
+        run: |
+          {
+            echo "=== ANIMATED CURSORS ==="
+            cd build
+            make tools/wrc/wrc || echo "!! ERROR: could not build wrc"
+            WRC="$PWD/tools/wrc/wrc"
+            ANI="$GITHUB_WORKSPACE/src_user32/resources/ocr_wait.ani"
+            SYN=""
+            for TRY in ANICURSOR 21; do
+              printf '1 %s "%s"\n' "$TRY" "$ANI" > /tmp/t.rc
+              if [ -x "$WRC" ] && "$WRC" -o /tmp/t.res /tmp/t.rc; then SYN="$TRY"; break; fi
+            done
+            echo "wrc ani syntax: ${SYN:-none}"
+            RC="$GITHUB_WORKSPACE/wine/dlls/user32/user32.rc"
+            if [ -n "$SYN" ]; then
+              sed -i "s#^OCR_WAIT CURSOR resources/ocr_wait.cur#OCR_WAIT $SYN resources/ocr_wait.ani#" "$RC"
+              sed -i "s#^OCR_APPSTARTING CURSOR resources/ocr_appstarting.cur#OCR_APPSTARTING $SYN resources/ocr_appstarting.ani#" "$RC"
+              grep -n "OCR_WAIT\|OCR_APPSTARTING" "$RC"
+            else
+              echo "!! ERROR: wrc cannot compile .ani resources, keeping the static cursors"
+            fi
           } 2>&1 | tee -a "$LOGDIR/build.log"
 
       - name: Build
@@ -168,6 +191,8 @@ jobs:
             [ -n "$SRC" ] && x86_64-w64-mingw32-gcc -O2 -municode -mwindows -static -o pkg/ModernUI_x64.exe "$SRC" -lgdi32 -luser32 -ladvapi32 -lkernel32 -lcomdlg32
             [ -n "$SRC" ] && i686-w64-mingw32-gcc   -O2 -municode -mwindows -static -o pkg/ModernUI_x86.exe "$SRC" -lgdi32 -luser32 -ladvapi32 -lkernel32 -lcomdlg32
             cp -rv parts/* pkg/ || true
+            mkdir -p pkg/cursors && cp src_user32/resources/*.ani pkg/cursors/ || true
+            [ -d styles ] && cp -r styles pkg/styles || true
             cp README.md pkg/README.md || true
             find pkg -type f | sort
           } 2>&1 | tee logs/package.log

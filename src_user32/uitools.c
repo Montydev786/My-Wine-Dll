@@ -1019,6 +1019,12 @@ static BOOL UITOOLS_ModernPush(HDC dc, LPRECT r, UINT uFlags)
         fill = dark ? modern_blend(face, RGB(255,255,255), 8) : modern_blend(face, RGB(255,255,255), 70);
         if (hot) fill = dark ? modern_blend(face, RGB(255,255,255), 16) : modern_blend(face, text, 5);
     }
+    {   /* user colours from the settings panel (automatic when unset) */
+        DWORD cf = mui_color(MUI_C_BTN), ch = mui_color(MUI_C_BTNHOT), cp = mui_color(MUI_C_BTNDOWN);
+        if (uFlags & DFCS_PUSHED) { if (cp != MUI_AUTOCOL) fill = cp; else if (cf != MUI_AUTOCOL) fill = modern_blend(cf, text, 14); }
+        else if (hot) { if (ch != MUI_AUTOCOL) fill = ch; else if (cf != MUI_AUTOCOL) fill = modern_blend(cf, dark ? RGB(255,255,255) : text, 8); }
+        else if (!(uFlags & DFCS_CHECKED) && cf != MUI_AUTOCOL) fill = cf;
+    }
     border = modern_blend(face, text, dark ? 30 : 18);
     if (hot && !(uFlags & DFCS_PUSHED)) border = modern_blend(border, accent, 70);
 
