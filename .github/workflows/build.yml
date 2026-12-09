@@ -1,6 +1,8 @@
 name: Build ModernUI v5
 
 on:
+  push:
+    branches: ["**"]
   workflow_dispatch:
     inputs:
       wine_repo:
@@ -9,7 +11,6 @@ on:
       wine_branch:
         description: "Wine source branch or tag"
         default: "main"
-
 env:
   LOGDIR: ${{ github.workspace }}/logs
 
