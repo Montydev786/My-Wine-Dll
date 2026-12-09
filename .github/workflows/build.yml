@@ -165,8 +165,8 @@ jobs:
             SRC=$(find . -name ModernUI.c -not -path "./parts/*" | head -1)
             echo "ModernUI.c found at: ${SRC:-NOT FOUND}"
             if [ -z "$SRC" ]; then echo "!! ERROR: ModernUI.c is missing in your repo. Upload installer/ModernUI.c"; ls -R . | head -50; fi
-            [ -n "$SRC" ] && x86_64-w64-mingw32-gcc -O2 -municode -mwindows -static -o pkg/ModernUI_x64.exe "$SRC" -lgdi32 -luser32 -ladvapi32 -lkernel32
-            [ -n "$SRC" ] && i686-w64-mingw32-gcc   -O2 -municode -mwindows -static -o pkg/ModernUI_x86.exe "$SRC" -lgdi32 -luser32 -ladvapi32 -lkernel32
+            [ -n "$SRC" ] && x86_64-w64-mingw32-gcc -O2 -municode -mwindows -static -o pkg/ModernUI_x64.exe "$SRC" -lgdi32 -luser32 -ladvapi32 -lkernel32 -lcomdlg32
+            [ -n "$SRC" ] && i686-w64-mingw32-gcc   -O2 -municode -mwindows -static -o pkg/ModernUI_x86.exe "$SRC" -lgdi32 -luser32 -ladvapi32 -lkernel32 -lcomdlg32
             cp -rv parts/* pkg/ || true
             cp README.md pkg/README.md || true
             find pkg -type f | sort
