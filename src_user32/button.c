@@ -316,8 +316,8 @@ LRESULT ButtonWndProc_common(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
         {
             TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hWnd, 0 };
             SetPropW( hWnd, L"mui_hot", (HANDLE)1 );
-            TrackMouseEvent( &tme );
-            InvalidateRect( hWnd, NULL, FALSE );
+            NtUserTrackMouseEvent( &tme );
+            NtUserInvalidateRect( hWnd, NULL, FALSE );
         }
         if ((wParam & MK_LBUTTON) && GetCapture() == hWnd)
         {
@@ -330,7 +330,7 @@ LRESULT ButtonWndProc_common(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
         if (GetPropW( hWnd, L"mui_hot" ))
         {
             RemovePropW( hWnd, L"mui_hot" );
-            InvalidateRect( hWnd, NULL, FALSE );
+            NtUserInvalidateRect( hWnd, NULL, FALSE );
         }
         break;
 
