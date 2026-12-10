@@ -139,6 +139,8 @@ static const Palette palettes[] = {
 
 static COLORREF cur_btn(void) { return g.btn_fill != AUTO_COL ? g.btn_fill : g.face; }
 
+static void sync_derived(void);
+
 /* four colours -> whole theme (everything is derived, text colours are auto-adjusted) */
 static void apply_four(COLORREF acc, COLORREF title, COLORREF win, COLORREF btn)
 {
