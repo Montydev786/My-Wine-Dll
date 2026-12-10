@@ -3,7 +3,7 @@ name: Build ModernUI v5
 on:
   # Manual run only (Actions -> Build ModernUI v5 -> Run workflow).
   # To also run on every push, uncomment the next 2 lines:
-  # push:
+  push:
   #   branches: ["main"]
   workflow_dispatch:
     inputs:
