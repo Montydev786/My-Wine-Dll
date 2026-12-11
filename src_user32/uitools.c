@@ -29,6 +29,7 @@
 #include "winreg.h"
 #include "user_private.h"
 #include "controls.h"
+#include "mui.h"
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(graphics);
@@ -591,6 +592,72 @@ static BOOL UITOOLS95_DrawRectEdge(HDC hdc, LPRECT rc,
 }
 
 
+
+/* ModernUI: flat 1px edges instead of 3D bevels */
+static BOOL mui_draw_edge(HDC hdc, LPRECT rc, UINT edge, UINT flags)
+{
+    COLORREF face = GetSysColor(COLOR_BTNFACE), text = GetSysColor(COLOR_BTNTEXT), c;
+    BOOL sunken = (edge & (BDR_SUNKENOUTER | BDR_SUNKENINNER)) != 0, dark = mui_dark(face);
+    HBRUSH br;
+    RECT r;
+
+    c = mui_blend(face, text, sunken ? (dark ? 38 : 30) : (dark ? 28 : 18));
+    if (flags & BF_MIDDLE) FillRect(hdc, rc, GetSysColorBrush(COLOR_BTNFACE));
+    br = CreateSolidBrush(c);
+    if (flags & BF_LEFT)   { r = *rc; r.right = r.left + 1;   FillRect(hdc, &r, br); }
+    if (flags & BF_TOP)    { r = *rc; r.bottom = r.top + 1;   FillRect(hdc, &r, br); }
+    if (flags & BF_RIGHT)  { r = *rc; r.left = r.right - 1;   FillRect(hdc, &r, br); }
+    if (flags & BF_BOTTOM) { r = *rc; r.top = r.bottom - 1;   FillRect(hdc, &r, br); }
+    DeleteObject(br);
+    if (flags & BF_ADJUST)
+    {
+        if (flags & BF_LEFT)   rc->left++;
+        if (flags & BF_TOP)    rc->top++;
+        if (flags & BF_RIGHT)  rc->right--;
+        if (flags & BF_BOTTOM) rc->bottom--;
+    }
+    return TRUE;
+}
+
+/* ModernUI: flat chevron arrows for scroll bars and combo box drop-down buttons */
+static BOOL mui_scroll_arrow(HDC dc, LPRECT r, UINT uFlags)
+{
+    UINT type = uFlags & 0xff;
+    BOOL combo = type == DFCS_SCROLLCOMBOBOX, pushed = (uFlags & DFCS_PUSHED) != 0, off = (uFlags & DFCS_INACTIVE) != 0;
+    COLORREF bg, text = GetSysColor(COLOR_WINDOWTEXT), fg;
+    int w = r->right - r->left, h = r->bottom - r->top, cx = (r->left + r->right) / 2, cy = (r->top + r->bottom) / 2;
+    int s = max(3, min(w, h) / 5), a = (s + 1) / 2;
+    HBRUSH br;
+    HPEN pen, old;
+    POINT p[3];
+
+    if (type != DFCS_SCROLLUP && type != DFCS_SCROLLDOWN && type != DFCS_SCROLLLEFT &&
+        type != DFCS_SCROLLRIGHT && !combo)
+        return FALSE;
+
+    bg = combo ? GetSysColor(COLOR_WINDOW) : mui_track_color();
+    if (pushed) bg = mui_blend(bg, text, 18);
+    br = CreateSolidBrush(bg);
+    FillRect(dc, r, br);
+    DeleteObject(br);
+
+    fg = off ? mui_blend(bg, text, 35) : (pushed ? text : mui_blend(bg, text, 62));
+    if (combo) type = DFCS_SCROLLDOWN;
+    switch (type)
+    {
+    case DFCS_SCROLLUP:    p[0].x = cx - s; p[0].y = cy + a; p[1].x = cx;     p[1].y = cy - a; p[2].x = cx + s; p[2].y = cy + a; break;
+    case DFCS_SCROLLDOWN:  p[0].x = cx - s; p[0].y = cy - a; p[1].x = cx;     p[1].y = cy + a; p[2].x = cx + s; p[2].y = cy - a; break;
+    case DFCS_SCROLLLEFT:  p[0].x = cx + a; p[0].y = cy - s; p[1].x = cx - a; p[1].y = cy;     p[2].x = cx + a; p[2].y = cy + s; break;
+    default:               p[0].x = cx - a; p[0].y = cy - s; p[1].x = cx + a; p[1].y = cy;     p[2].x = cx - a; p[2].y = cy + s; break;
+    }
+    pen = CreatePen(PS_SOLID, min(w, h) >= 24 ? 2 : 1, fg);
+    old = SelectObject(dc, pen);
+    Polyline(dc, p, 3);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+    return TRUE;
+}
+
 /**********************************************************************
  *          DrawEdge   (USER32.@)
  */
@@ -600,6 +667,8 @@ BOOL WINAPI DrawEdge( HDC hdc, LPRECT rc, UINT edge, UINT flags )
 
     if(flags & BF_DIAGONAL)
       return UITOOLS95_DrawDiagEdge(hdc, rc, edge, flags);
+    else if (mui_flag(MUI_EDGES) && !(flags & (BF_MONO | BF_FLAT)) && (edge & (BDR_INNER | BDR_OUTER)))
+      return mui_draw_edge(hdc, rc, edge, flags);
     else
       return UITOOLS95_DrawRectEdge(hdc, rc, edge, flags, 1);
 }
@@ -935,22 +1004,42 @@ static void modern_shape(HDC dc, const RECT *r, COLORREF border, COLORREF fill, 
 
 static BOOL UITOOLS_ModernPush(HDC dc, LPRECT r, UINT uFlags)
 {
-    COLORREF face = GetSysColor(COLOR_BTNFACE), text = GetSysColor(COLOR_BTNTEXT);
+    COLORREF face = GetSysColor(COLOR_BTNFACE), text = GetSysColor(COLOR_BTNTEXT), accent = GetSysColor(COLOR_HIGHLIGHT);
     COLORREF fill, border;
-    BOOL dark = modern_is_dark(face);
+    BOOL dark = modern_is_dark(face), hot = (uFlags & DFCS_HOT) != 0;
+    int radius = mui_int(MUI_RADIUS);
     RECT rc = *r;
 
-    if (uFlags & (DFCS_PUSHED))
+    if (uFlags & DFCS_PUSHED)
         fill = modern_blend(face, text, dark ? 14 : 5);
     else if (uFlags & DFCS_CHECKED)
-        fill = modern_blend(face, GetSysColor(COLOR_HIGHLIGHT), 30);
+        fill = modern_blend(face, accent, 30);
     else
+    {
         fill = dark ? modern_blend(face, RGB(255,255,255), 8) : modern_blend(face, RGB(255,255,255), 70);
+        if (hot) fill = dark ? modern_blend(face, RGB(255,255,255), 16) : modern_blend(face, text, 5);
+    }
+    {   /* user colours from the settings panel (automatic when unset) */
+        DWORD cf = mui_color(MUI_C_BTN), ch = mui_color(MUI_C_BTNHOT), cp = mui_color(MUI_C_BTNDOWN);
+        if (uFlags & DFCS_PUSHED) { if (cp != MUI_AUTOCOL) fill = cp; else if (cf != MUI_AUTOCOL) fill = modern_blend(cf, text, 14); }
+        else if (hot) { if (ch != MUI_AUTOCOL) fill = ch; else if (cf != MUI_AUTOCOL) fill = modern_blend(cf, dark ? RGB(255,255,255) : text, 8); }
+        else if (!(uFlags & DFCS_CHECKED) && cf != MUI_AUTOCOL) fill = cf;
+    }
     border = modern_blend(face, text, dark ? 30 : 18);
+    if (hot && !(uFlags & DFCS_PUSHED)) border = modern_blend(border, accent, 70);
 
     if (!(uFlags & DFCS_TRANSPARENT))
         FillRect(dc, &rc, GetSysColorBrush(COLOR_BTNFACE));  /* square corners show the dialog colour */
-    modern_shape(dc, &rc, border, fill, !(uFlags & DFCS_TRANSPARENT), 7, FALSE);
+    modern_shape(dc, &rc, border, fill, !(uFlags & DFCS_TRANSPARENT), radius, FALSE);
+
+    if (mui_int(MUI_BTNGRAD) && !(uFlags & (DFCS_PUSHED | DFCS_TRANSPARENT)))
+    {
+        /* gloss on the upper half (Windows 7 look) */
+        RECT gl = { rc.left + 2, rc.top + 2, rc.right - 2, (rc.top + rc.bottom) / 2 };
+        HBRUSH gb = CreateSolidBrush(modern_blend(fill, RGB(255,255,255), dark ? 10 : 55));
+        FillRect(dc, &gl, gb);
+        DeleteObject(gb);
+    }
 
     if (uFlags & DFCS_ADJUSTRECT) InflateRect(r, -2, -2);
     return TRUE;
@@ -969,6 +1058,7 @@ static BOOL UITOOLS_ModernCheck(HDC dc, LPRECT r, UINT uFlags)
 
     InflateRect(&box, -pad, -pad);
     if (checked) { border = accent; fill = accent; }
+    if (uFlags & DFCS_HOT) { if (checked) { fill = modern_blend(accent, RGB(255,255,255), 15); border = fill; } else border = accent; }
     if (uFlags & DFCS_PUSHED) fill = checked ? modern_blend(accent, window, 20) : modern_blend(window, text, 8);
     if (inactive) { border = modern_blend(face, text, 30); fill = checked ? border : face; }
 
@@ -1003,6 +1093,7 @@ static BOOL UITOOLS_ModernRadio(HDC dc, LPRECT r, UINT uFlags)
 
     InflateRect(&box, -pad, -pad);
     if (checked) { border = accent; fill = accent; }
+    if (uFlags & DFCS_HOT) { if (checked) { fill = modern_blend(accent, RGB(255,255,255), 15); border = fill; } else border = accent; }
     if (uFlags & DFCS_PUSHED) fill = checked ? modern_blend(accent, window, 20) : modern_blend(window, text, 8);
     if (inactive) { border = modern_blend(face, text, 30); fill = checked ? border : face; }
 
@@ -1381,6 +1472,7 @@ BOOL WINAPI DrawFrameControl( HDC hdc, LPRECT rc, UINT uType,
       FIXME("DFC_POPUPMENU: not implemented\n");
       break;*/
     case DFC_SCROLL:
+      if (mui_flag(MUI_SCROLL) && mui_scroll_arrow(hdc, rc, uState)) return TRUE;
       return UITOOLS95_DrawFrameScroll(hdc, rc, uState);
     default:
       WARN("(%p,%p,%d,%x), bad type!\n", hdc,rc,uType,uState );

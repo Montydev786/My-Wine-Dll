@@ -147,8 +147,144 @@ static const signed char ltrb_inner_mono[] = {
     -1, COLOR_WINDOW, COLOR_WINDOW, COLOR_WINDOW,
 };
 
+
+/* ------------------------------------------------------------------
+ * ModernUI configuration (HKCU\Software\Wine\ModernUI, DWORD values):
+ * flags (default on): Enabled, CaptionButtons, SolidCaption, FlatEdges, ModernMenus
+ * CaptionStyle 0 flat / 1 aero / 2 circle / 3 square, CloseColor, HoverColor, FillColor (0xFFFFFFFF = auto)
+ * ------------------------------------------------------------------ */
+#define MUI_AUTO 0xFFFFFFFFu
+#define MUI_HOT  0x20000
+
+static struct
+{
+    BOOL loaded, enabled, caption_buttons, solid_caption, flat_edges, menus;
+    DWORD cap_style, close_col, hover_col, fill_col;
+} modern_cfg;
+
+static DWORD modern_get_dword( HKEY key, const char *name, DWORD def )
+{
+    char buf[64];
+    KEY_VALUE_PARTIAL_INFORMATION *info = (void *)buf;
+
+    if (key && query_reg_ascii_value( key, name, info, sizeof(buf) ) &&
+        info->Type == REG_DWORD && info->DataLength == sizeof(DWORD))
+        return *(DWORD *)info->Data;
+    return def;
+}
+
+static void load_modern_cfg(void)
+{
+    HKEY key = reg_open_hkcu_key( "Software\\Wine\\ModernUI" );
+
+    modern_cfg.enabled         = modern_get_dword( key, "Enabled", 1 ) != 0;
+    modern_cfg.caption_buttons = modern_get_dword( key, "CaptionButtons", 1 ) != 0;
+    modern_cfg.solid_caption   = modern_get_dword( key, "SolidCaption", 1 ) != 0;
+    modern_cfg.flat_edges      = modern_get_dword( key, "FlatEdges", 1 ) != 0;
+    modern_cfg.menus           = modern_get_dword( key, "ModernMenus", 1 ) != 0;
+    modern_cfg.cap_style       = modern_get_dword( key, "CaptionStyle", 0 );
+    modern_cfg.close_col       = modern_get_dword( key, "CloseColor", RGB( 196, 43, 28 ));
+    modern_cfg.hover_col       = modern_get_dword( key, "HoverColor", MUI_AUTO );
+    modern_cfg.fill_col        = modern_get_dword( key, "FillColor", MUI_AUTO );
+    if (modern_cfg.cap_style > 3) modern_cfg.cap_style = 0;
+    if (key) NtClose( key );
+    modern_cfg.loaded = TRUE;
+}
+
+static inline BOOL modern_on( BOOL *flag )
+{
+    if (!modern_cfg.loaded) load_modern_cfg();
+    return modern_cfg.enabled && *flag;
+}
+
+static COLORREF modern_blend( COLORREF a, COLORREF b, int pct_b )
+{
+    int r = (GetRValue( a ) * (100 - pct_b) + GetRValue( b ) * pct_b) / 100;
+    int g = (GetGValue( a ) * (100 - pct_b) + GetGValue( b ) * pct_b) / 100;
+    int bl = (GetBValue( a ) * (100 - pct_b) + GetBValue( b ) * pct_b) / 100;
+    return RGB( r, g, bl );
+}
+
+static inline int modern_lum( COLORREF c )
+{
+    return (30 * GetRValue( c ) + 59 * GetGValue( c ) + 11 * GetBValue( c )) / 100;
+}
+
+/* used by menu.c */
+BOOL mui_menus_enabled(void)
+{
+    return modern_on( &modern_cfg.menus );
+}
+
+COLORREF mui_menu_hover( COLORREF menu_bg, COLORREF menu_text )
+{
+    return modern_blend( menu_bg, menu_text, 10 );
+}
+
+/* hover tracking for the title bar buttons */
+static HWND modern_hot_hwnd;
+static UINT modern_hot_ht;
+
+static inline BOOL modern_is_hot( HWND hwnd, UINT ht )
+{
+    return modern_hot_hwnd == hwnd && modern_hot_ht == ht;
+}
+
+static void modern_set_hot( HWND hwnd, UINT ht )
+{
+    HWND old = modern_hot_hwnd;
+    TRACKMOUSEEVENT tme;
+
+    if (ht != HTMINBUTTON && ht != HTMAXBUTTON && ht != HTCLOSE) ht = 0;
+    if (!ht && modern_hot_hwnd != hwnd) return;
+    if (modern_hot_hwnd == hwnd && modern_hot_ht == ht) return;
+    modern_hot_hwnd = ht ? hwnd : NULL;
+    modern_hot_ht = ht;
+    if (ht)
+    {
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE | TME_NONCLIENT;
+        tme.hwndTrack = hwnd;
+        tme.dwHoverTime = 0;
+        NtUserTrackMouseEvent( &tme );
+    }
+    NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_FRAME );
+    if (old && old != hwnd) NtUserRedrawWindow( old, NULL, 0, RDW_INVALIDATE | RDW_FRAME );
+}
+
+/* flat 1px edges instead of 3D bevels; returns TRUE when handled */
+static BOOL modern_draw_edge( HDC hdc, RECT *rc, UINT type, UINT flags, UINT width )
+{
+    COLORREF face = get_sys_color( COLOR_BTNFACE ), text = get_sys_color( COLOR_BTNTEXT ), c;
+    BOOL sunken = (type & (BDR_SUNKENOUTER | BDR_SUNKENINNER)) != 0;
+    BOOL dark = modern_lum( face ) < 128;
+    HBRUSH brush;
+    RECT r;
+
+    c = modern_blend( face, text, sunken ? (dark ? 38 : 30) : (dark ? 28 : 18) );
+    if (flags & BF_MIDDLE) fill_rect( hdc, rc, get_sys_color_brush( COLOR_BTNFACE ));
+    brush = NtGdiCreateSolidBrush( c, NULL );
+    if (flags & BF_LEFT)   { r = *rc; r.right = r.left + width;   fill_rect( hdc, &r, brush ); }
+    if (flags & BF_TOP)    { r = *rc; r.bottom = r.top + width;   fill_rect( hdc, &r, brush ); }
+    if (flags & BF_RIGHT)  { r = *rc; r.left = r.right - width;   fill_rect( hdc, &r, brush ); }
+    if (flags & BF_BOTTOM) { r = *rc; r.top = r.bottom - width;   fill_rect( hdc, &r, brush ); }
+    NtGdiDeleteObjectApp( brush );
+    if (flags & BF_ADJUST)
+    {
+        if (flags & BF_LEFT)   rc->left += width;
+        if (flags & BF_TOP)    rc->top += width;
+        if (flags & BF_RIGHT)  rc->right -= width;
+        if (flags & BF_BOTTOM) rc->bottom -= width;
+    }
+    return TRUE;
+}
+
 BOOL draw_rect_edge( HDC hdc, RECT *rc, UINT type, UINT flags, UINT width )
 {
+    if (modern_on( &modern_cfg.flat_edges ) && !(flags & (BF_DIAGONAL | BF_MONO | BF_FLAT)) &&
+        (type & (BDR_INNER | BDR_OUTER)) && width)
+        return modern_draw_edge( hdc, rc, type, flags, width );
+
     int lbi_offset = 0, lti_offset = 0, rti_offset = 0, rbi_offset = 0;
     signed char lt_inner, lt_outer, rb_inner, rb_outer;
     HBRUSH lti_brush, lto_brush, rbi_brush, rbo_brush;
@@ -1148,60 +1284,16 @@ static HICON get_nc_icon_for_window( HWND hwnd )
 
 /* Draws the bar part (ie the big rectangle) of the caption */
 
-/* ------------------------------------------------------------------
- * ModernUI: Windows 11 style caption bar / caption buttons.
- * Settings are read once per process from HKCU\Software\Wine\ModernUI
- * (DWORD values: Enabled, CaptionButtons, SolidCaption). Defaults: all on.
- * ------------------------------------------------------------------ */
-static struct
-{
-    BOOL loaded, enabled, caption_buttons, solid_caption;
-} modern_cfg;
-
-static BOOL modern_get_bool( HKEY key, const char *name, BOOL def )
-{
-    char buf[64];
-    KEY_VALUE_PARTIAL_INFORMATION *info = (void *)buf;
-
-    if (key && query_reg_ascii_value( key, name, info, sizeof(buf) ) &&
-        info->Type == REG_DWORD && info->DataLength == sizeof(DWORD))
-        return *(DWORD *)info->Data != 0;
-    return def;
-}
-
-static void load_modern_cfg(void)
-{
-    HKEY key = reg_open_hkcu_key( "Software\\Wine\\ModernUI" );
-
-    modern_cfg.enabled         = modern_get_bool( key, "Enabled", TRUE );
-    modern_cfg.caption_buttons = modern_get_bool( key, "CaptionButtons", TRUE );
-    modern_cfg.solid_caption   = modern_get_bool( key, "SolidCaption", TRUE );
-    if (key) NtClose( key );
-    modern_cfg.loaded = TRUE;
-}
-
-static inline BOOL modern_on( BOOL *flag )
-{
-    if (!modern_cfg.loaded) load_modern_cfg();
-    return modern_cfg.enabled && *flag;
-}
-
-static COLORREF modern_blend( COLORREF a, COLORREF b, int pct_b )
-{
-    int r = (GetRValue( a ) * (100 - pct_b) + GetRValue( b ) * pct_b) / 100;
-    int g = (GetGValue( a ) * (100 - pct_b) + GetGValue( b ) * pct_b) / 100;
-    int bl = (GetBValue( a ) * (100 - pct_b) + GetBValue( b ) * pct_b) / 100;
-    return RGB( r, g, bl );
-}
-
 static BOOL draw_modern_caption_button( HDC dc, const RECT *r, UINT flags )
 {
     int type = flags & 0xf;
-    BOOL pushed = (flags & DFCS_PUSHED) != 0, grayed = (flags & DFCS_INACTIVE) != 0;
-    COLORREF bg = get_sys_color( COLOR_ACTIVECAPTION ), fg, fill;
+    BOOL pushed = (flags & DFCS_PUSHED) != 0, grayed = (flags & DFCS_INACTIVE) != 0, hot = (flags & MUI_HOT) != 0;
+    BOOL is_close = type == DFCS_CAPTIONCLOSE, paint = FALSE;
+    COLORREF bg = get_sys_color( COLOR_ACTIVECAPTION ), fg, fill = 0, glyph;
+    DWORD style = modern_cfg.cap_style;
     int w = r->right - r->left, h = r->bottom - r->top;
     int cx = (r->left + r->right) / 2, cy = (r->top + r->bottom) / 2;
-    int g, half, pen_w, x0, y0, x1, y1;
+    int g, half, pen_w, x0, y0, x1, y1, d;
     HPEN pen, prev_pen;
     HBRUSH prev_brush, brush;
 
@@ -1209,29 +1301,75 @@ static BOOL draw_modern_caption_button( HDC dc, const RECT *r, UINT flags )
         type != DFCS_CAPTIONMAX && type != DFCS_CAPTIONRESTORE)
         return FALSE;
 
-    /* dark caption -> light glyphs, light caption -> dark glyphs */
-    fg = (30 * GetRValue( bg ) + 59 * GetGValue( bg ) + 11 * GetBValue( bg )) / 100 < 128 ?
-         RGB( 255, 255, 255 ) : RGB( 26, 26, 26 );
+    fg = modern_lum( bg ) < 128 ? RGB( 255, 255, 255 ) : RGB( 26, 26, 26 );
     if (grayed) fg = modern_blend( bg, fg, 40 );
+    glyph = fg;
 
-    if (pushed)
+    if (style == 0)
     {
-        if (type == DFCS_CAPTIONCLOSE) { fill = RGB( 196, 43, 28 ); fg = RGB( 255, 255, 255 ); }
-        else fill = modern_blend( bg, fg, 12 );
-        brush = NtGdiCreateSolidBrush( fill, NULL );
-        fill_rect( dc, r, brush );
-        NtGdiDeleteObjectApp( brush );
+        if (pushed || hot)
+        {
+            fill = is_close ? modern_cfg.close_col :
+                   (modern_cfg.hover_col != MUI_AUTO ? modern_cfg.hover_col : modern_blend( bg, fg, pushed ? 18 : 10 ));
+            paint = TRUE;
+        }
+    }
+    else
+    {
+        fill = is_close ? modern_cfg.close_col :
+               (modern_cfg.fill_col != MUI_AUTO ? modern_cfg.fill_col :
+                (style == 1 ? modern_blend( bg, RGB( 255, 255, 255 ), 35 ) : modern_blend( bg, fg, 16 )));
+        if (pushed) fill = modern_blend( fill, RGB( 0, 0, 0 ), 20 );
+        else if (hot) fill = is_close ? modern_blend( fill, RGB( 255, 255, 255 ), 18 ) :
+                             (modern_cfg.hover_col != MUI_AUTO ? modern_cfg.hover_col : modern_blend( fill, fg, 14 ));
+        paint = TRUE;
     }
 
-    g = min( w, h ) * 55 / 100;
+    if (paint)
+    {
+        brush = NtGdiCreateSolidBrush( fill, NULL );
+        if (style == 1)
+        {
+            RECT gl = { r->left + 3, r->top + 3, r->right - 3, (r->top + r->bottom) / 2 };
+            HBRUSH gb = NtGdiCreateSolidBrush( modern_blend( fill, RGB( 255, 255, 255 ), 35 ), NULL );
+            pen = NtGdiCreatePen( PS_SOLID, 1, modern_blend( bg, RGB( 0, 0, 0 ), 45 ), NULL );
+            prev_pen = NtGdiSelectPen( dc, pen );
+            prev_brush = NtGdiSelectBrush( dc, brush );
+            NtGdiRoundRect( dc, r->left + 1, r->top + 1, r->right - 1, r->bottom - 1, 6, 6 );
+            NtGdiSelectBrush( dc, prev_brush );
+            NtGdiSelectPen( dc, prev_pen );
+            NtGdiDeleteObjectApp( pen );
+            fill_rect( dc, &gl, gb );
+            NtGdiDeleteObjectApp( gb );
+        }
+        else if (style == 2 || style == 3)
+        {
+            d = min( min( w, h ) - 4, 22 );
+            if (d < 10) d = 10;
+            pen = GetStockObject( NULL_PEN );
+            prev_pen = NtGdiSelectPen( dc, pen );
+            prev_brush = NtGdiSelectBrush( dc, brush );
+            if (style == 2) NtGdiEllipse( dc, cx - d / 2, cy - d / 2, cx - d / 2 + d + 1, cy - d / 2 + d + 1 );
+            else NtGdiRoundRect( dc, cx - d / 2, cy - d / 2, cx - d / 2 + d + 1, cy - d / 2 + d + 1, d / 3, d / 3 );
+            NtGdiSelectBrush( dc, prev_brush );
+            NtGdiSelectPen( dc, prev_pen );
+        }
+        else fill_rect( dc, r, brush );
+        NtGdiDeleteObjectApp( brush );
+
+        if (is_close && (style != 0 || pushed || hot)) glyph = RGB( 255, 255, 255 );
+        else if (style != 0) glyph = modern_lum( fill ) < 128 ? RGB( 255, 255, 255 ) : RGB( 26, 26, 26 );
+    }
+
+    g = min( w, h ) * (style >= 2 ? 40 : 55) / 100;
     if (g < 6) g = 6;
-    if (g > 14) g = 14;
+    if (g > (style >= 2 ? 10 : 14)) g = style >= 2 ? 10 : 14;
     half = g / 2;
     pen_w = g >= 12 ? 2 : 1;
     x0 = cx - half;  y0 = cy - half;
     x1 = cx + half + 1;  y1 = cy + half + 1;
 
-    pen = NtGdiCreatePen( PS_SOLID, pen_w, fg, NULL );
+    pen = NtGdiCreatePen( PS_SOLID, pen_w, glyph, NULL );
     prev_pen = NtGdiSelectPen( dc, pen );
     prev_brush = NtGdiSelectBrush( dc, GetStockObject( NULL_BRUSH ));
 
@@ -1605,6 +1743,7 @@ static void draw_close_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
     }
 
     if (down) flags |= DFCS_PUSHED;
+    if (modern_is_hot( hwnd, HTCLOSE )) flags |= MUI_HOT;
     if (grayed) flags |= DFCS_INACTIVE;
     draw_frame_caption( hdc, &rect, flags );
 }
@@ -1628,6 +1767,7 @@ static void draw_max_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
     rect.top += 2;
     rect.right -= 2;
     if (down) flags |= DFCS_PUSHED;
+    if (modern_is_hot( hwnd, HTMAXBUTTON )) flags |= MUI_HOT;
     if (grayed) flags |= DFCS_INACTIVE;
     draw_frame_caption( hdc, &rect, flags );
 }
@@ -1654,6 +1794,7 @@ static void draw_min_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
     rect.top += 2;
     rect.right -= 2;
     if (down) flags |= DFCS_PUSHED;
+    if (modern_is_hot( hwnd, HTMINBUTTON )) flags |= MUI_HOT;
     if (grayed) flags |= DFCS_INACTIVE;
     draw_frame_caption( hdc, &rect, flags );
 }
@@ -2478,6 +2619,7 @@ static LRESULT handle_nc_mouse_move( HWND hwnd, WPARAM wparam, LPARAM lparam )
     RECT rect;
     POINT pt;
 
+    if (modern_on( &modern_cfg.caption_buttons )) modern_set_hot( hwnd, (UINT)wparam );
     TRACE( "hwnd=%p wparam=%#lx lparam=%#lx\n", hwnd, (long)wparam, lparam );
 
     if (wparam != HTHSCROLL && wparam != HTVSCROLL)
@@ -2499,6 +2641,7 @@ static LRESULT handle_nc_mouse_leave( HWND hwnd )
     DWORD style = get_window_long( hwnd, GWL_STYLE );
     POINT pt = {0, 0};
 
+    modern_set_hot( hwnd, 0 );
     TRACE( "hwnd=%p\n", hwnd );
 
     if (style & WS_HSCROLL)
